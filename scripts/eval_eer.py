@@ -1,0 +1,183 @@
+import argparse
+import csv
+import io
+import os
+import sys
+
+import librosa
+import numpy as np
+import soundfile as sf
+import torch
+from sklearn.metrics import roc_auc_score, roc_curve
+from torch.utils.data import DataLoader, Dataset
+from tqdm import tqdm
+
+SR = 16000
+CUT = 64600
+
+
+def pad(x, max_len=CUT):
+    if len(x) >= max_len:
+        return x[:max_len]
+    reps = int(max_len / len(x)) + 1
+    return np.tile(x, reps)[:max_len]
+
+
+def crop(x, seconds, mode):
+    if seconds is None:
+        return x
+    n = int(seconds * SR)
+    if len(x) <= n:
+        return x
+    if mode == "start":
+        return x[:n]
+    start = (len(x) - n) // 2
+    return x[start:start + n]
+
+
+def load_asv19(root):
+    proto = os.path.join(root, "ASVspoof2019_LA_cm_protocols", "ASVspoof2019.LA.cm.eval.trl.txt")
+    items = []
+    with open(proto) as f:
+        for line in f:
+            _, utt, _, _, key = line.split()
+            path = os.path.join(root, "ASVspoof2019_LA_eval", "flac", utt + ".flac")
+            items.append((utt, path, 1 if key == "bonafide" else 0))
+    return items
+
+
+def load_itw(root):
+    items = []
+    with open(os.path.join(root, "meta.csv")) as f:
+        for row in csv.DictReader(f):
+            items.append((row["file"], os.path.join(root, row["file"]),
+                          1 if row["label"] == "bona-fide" else 0))
+    return items
+
+
+def load_mlitw(lang):
+    from datasets import Audio, load_dataset
+    ds = load_dataset("nccm2p2/ML-ITW", split="eval")
+    ds = ds.cast_column("file", Audio(decode=False))
+    if lang:
+        ds = ds.filter(lambda x: x["language"] == lang)
+    return ds
+
+
+class FileSet(Dataset):
+    def __init__(self, items, seconds, mode):
+        self.items, self.seconds, self.mode = items, seconds, mode
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        utt, path, y = self.items[i]
+        x, _ = librosa.load(path, sr=SR)
+        x = pad(crop(x, self.seconds, self.mode))
+        return torch.tensor(x, dtype=torch.float32), y, utt
+
+
+class HFSet(Dataset):
+    def __init__(self, ds, seconds, mode):
+        self.ds, self.seconds, self.mode = ds, seconds, mode
+
+    def __len__(self):
+        return len(self.ds)
+
+    def __getitem__(self, i):
+        r = self.ds[i]
+        a = r["file"]
+        if a.get("bytes"):
+            x, sr = sf.read(io.BytesIO(a["bytes"]), dtype="float32", always_2d=False)
+        else:
+            x, sr = sf.read(a["path"], dtype="float32", always_2d=False)
+        if x.ndim > 1:
+            x = x.mean(axis=1)
+        utt = os.path.basename(a.get("path") or str(i))
+        if sr != SR:
+            x = librosa.resample(x, orig_sr=sr, target_sr=SR)
+        x = pad(crop(x, self.seconds, self.mode))
+        y = 1 if r["label"] == "bona-fide" else 0
+        return torch.tensor(x), y, utt
+
+
+def compute_eer(labels, scores):
+    fpr, tpr, _ = roc_curve(labels, scores, pos_label=1)
+    fnr = 1 - tpr
+    i = np.nanargmin(np.abs(fnr - fpr))
+    return float((fpr[i] + fnr[i]) / 2)
+
+
+def build_model(repo, weights, device):
+    sys.path.insert(0, repo)
+    cwd = os.getcwd()
+    os.chdir(repo)
+    try:
+        from model import Model
+        model = Model(None, device)
+    finally:
+        os.chdir(cwd)
+    state = torch.load(weights, map_location=device)
+    state = {(k[len("module."):] if k.startswith("module.") else k): v for k, v in state.items()}
+    model.load_state_dict(state)
+    return model.to(device).eval()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw"])
+    p.add_argument("--root", help="dossier du corpus (asv19, itw)")
+    p.add_argument("--lang", default=None, help="ML-ITW : filtrer une langue, ex. english")
+    p.add_argument("--repo", required=True, help="chemin du dépôt SSL_Anti-spoofing")
+    p.add_argument("--weights", required=True, help="LA_model.pth")
+    p.add_argument("--duration", type=float, default=None, help="1, 2 ou 4 s ; vide = extrait complet")
+    p.add_argument("--crop", default="center", choices=["center", "start"])
+    p.add_argument("--batch", type=int, default=16)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--limit", type=int, default=None, help="n'évaluer que N extraits (test rapide)")
+    p.add_argument("--out", default=None, help="fichier CSV des scores")
+    a = p.parse_args()
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print("Appareil :", device)
+
+    if a.corpus == "asv19":
+        data = FileSet(load_asv19(a.root), a.duration, a.crop)
+    elif a.corpus == "itw":
+        data = FileSet(load_itw(a.root), a.duration, a.crop)
+    else:
+        data = HFSet(load_mlitw(a.lang), a.duration, a.crop)
+    if a.limit:
+        data = torch.utils.data.Subset(data, range(min(a.limit, len(data))))
+    print("Extraits :", len(data))
+
+    model = build_model(a.repo, a.weights, device)
+    loader = DataLoader(data, batch_size=a.batch, shuffle=False, num_workers=a.workers)
+
+    utts, labels, scores = [], [], []
+    with torch.no_grad():
+        for x, y, u in tqdm(loader):
+            out = model(x.to(device))
+            scores += out[:, 1].cpu().numpy().ravel().tolist()
+            labels += y.tolist()
+            utts += list(u)
+
+    labels, scores = np.array(labels), np.array(scores)
+    print(f"Authentiques : {labels.sum()}  |  Synthétiques : {len(labels) - labels.sum()}")
+    if len(set(labels)) < 2:
+        print("Une seule classe présente : EER impossible à calculer.")
+        return
+    print(f"EER : {100 * compute_eer(labels, scores):.2f} %")
+    print(f"AUC : {100 * roc_auc_score(labels, scores):.2f}")
+
+    if a.out:
+        with open(a.out, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["utt", "label", "score_authentique"])
+            w.writerows(zip(utts, labels.tolist(), scores.tolist()))
+        print("Scores écrits dans", a.out)
+
+
+if __name__ == "__main__":
+    main()

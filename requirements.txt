@@ -1,0 +1,8 @@
+# PyTorch s'installe à part (voir setup.sh) pour avoir la bonne version CUDA
+numpy<1.24
+librosa
+soundfile
+scikit-learn
+tqdm
+datasets
+gdown
