@@ -1,0 +1,14 @@
+# Environnement
+.venv/
+__pycache__/
+*.pyc
+
+# Données et clones : jamais versionnés
+data/
+outputs/
+*.wav
+*.flac
+*.mp3
+*.m4a
+
+.DS_Store
