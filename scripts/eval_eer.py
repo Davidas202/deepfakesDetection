@@ -110,6 +110,7 @@ def compute_eer(labels, scores):
 
 
 def build_model(repo, weights, device):
+    repo = os.path.abspath(os.path.expanduser(repo))
     sys.path.insert(0, repo)
     cwd = os.getcwd()
     os.chdir(repo)
