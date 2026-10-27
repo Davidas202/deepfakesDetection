@@ -7,8 +7,9 @@ perfect silences, loudness). Synthesis traces are kept as they are; the clone is
 not forced to follow the bonafide's timing, so this is not a resynthesis.
 
 Pipeline, per bonafide utterance:
-  1. Transcribe it (mlx-whisper) -> text the clone must say.
-  2. Reference voice = the longest *other* bonafide utterance of the same
+  1. Transcribe it with Whisper to get the text the clone must say (mlx-whisper
+     on Apple Silicon, transformers elsewhere).
+  2. Reference voice: the longest *other* bonafide utterance of the same
      speaker in the same split (so the clone never sees its target audio).
   3. F5-TTS clone at its natural rate, resampled to 16 kHz.
   4. Speech bounds of both files (silero-vad, same settings): first speech
@@ -32,12 +33,20 @@ Outputs:
   outputs/mirror_pairs/runs.jsonl    (one line per run: code, environment, every
                                       parameter and the run's results; see run_log.py)
 
+Bonafide utterances per split (SAMPLES_PER_SPEAKER_BY_SPLIT): all of train
+(2580), 15 per speaker in dev (20 speakers, 300) and 5 per speaker in eval
+(67 speakers, 335). The sample is drawn with --seed from the full protocol, before
+removing the pairs already generated, so a resumed run finishes the same sample.
+
 Already generated pairs are skipped, so the script can be stopped and resumed.
 scripts/summarize_mirror_pairs.py applies the quality filter and reports the gaps.
 
 Example (20 random pairs from train to check everything works):
     uv run python scripts/build_mirror_pairs.py --splits train --limit 20 --shuffle \
         --note "test of the pipeline"
+
+Full dataset (on a CUDA machine, data/LA next to scripts/):
+    uv run python scripts/build_mirror_pairs.py --note "mirror pairs v1"
 """
 
 import argparse
@@ -50,7 +59,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-import mlx_whisper
 import numpy as np
 import soundfile as sf
 import soxr
@@ -62,7 +70,8 @@ from speechbrain.inference.speaker import EncoderClassifier
 import run_log
 
 DATASET_VERSION = "v1"  # bump whenever the pipeline changes the audio it writes
-WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
+MLX_WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
+TRANSFORMERS_WHISPER_MODEL = "openai/whisper-large-v3-turbo"
 WHISPER_LANGUAGE = "en"
 TTS_MODEL = "F5TTS_v1_Base"
 SPEAKER_MODEL = "speechbrain/spkrec-ecapa-voxceleb"
@@ -73,6 +82,8 @@ PROTOCOL_FILE_BY_SPLIT = {
     "dev": "ASVspoof2019.LA.cm.dev.trl.txt",
     "eval": "ASVspoof2019.LA.cm.eval.trl.txt",
 }
+# None keeps every bonafide utterance of the split
+SAMPLES_PER_SPEAKER_BY_SPLIT = {"train": None, "dev": 15, "eval": 5}
 
 SPEECH_PADDING_SECONDS = 0.03  # kept around the speech when trimming, same for both files
 FADE_SECONDS = 0.01  # fade in and out applied to both files after trimming
@@ -166,21 +177,76 @@ def choose_reference(
     return max(candidates, key=lambda utterance: utterance.duration)
 
 
-def transcribe(audio_path: Path, language: str = WHISPER_LANGUAGE) -> str:
-    transcription_result = mlx_whisper.transcribe(
-        str(audio_path), path_or_hf_repo=WHISPER_MODEL, language=language
-    )
-    transcribed_text = transcription_result["text"]
-    assert isinstance(transcribed_text, str)
-    return transcribed_text.strip()
+# Same Whisper model on both backends: mlx on Apple Silicon, transformers on CUDA or CPU.
+class Transcriber:
+    def __init__(self, compute_device: str):
+        self.compute_device = compute_device
+        if compute_device == "mps":
+            import mlx_whisper
+
+            self.backend = "mlx-whisper"
+            self.model_name = MLX_WHISPER_MODEL
+            self.mlx_whisper = mlx_whisper
+        else:
+            from transformers import pipeline
+
+            self.backend = "transformers"
+            self.model_name = TRANSFORMERS_WHISPER_MODEL
+            self.speech_recognizer = pipeline(
+                "automatic-speech-recognition",
+                model=TRANSFORMERS_WHISPER_MODEL,
+                device=compute_device,
+                dtype=torch.float16 if compute_device == "cuda" else torch.float32,
+            )
+
+    def transcribe(self, audio_path: Path) -> str:
+        if self.backend == "mlx-whisper":
+            transcription_result = self.mlx_whisper.transcribe(
+                str(audio_path), path_or_hf_repo=self.model_name, language=WHISPER_LANGUAGE
+            )
+        else:
+            audio, sample_rate = sf.read(audio_path, dtype="float32")
+            transcription_result = self.speech_recognizer(
+                {"raw": audio, "sampling_rate": sample_rate},
+                generate_kwargs={"language": WHISPER_LANGUAGE, "task": "transcribe"},
+            )
+        transcribed_text = transcription_result["text"]
+        assert isinstance(transcribed_text, str)
+        return transcribed_text.strip()
+
+
+# Utterances of a split to generate, drawn from the full protocol so the sample
+# does not depend on which pairs are already done.
+def select_utterances(
+    split: str, bonafide_utterances: list[BonafideUtterance], arguments: argparse.Namespace
+) -> list[BonafideUtterance]:
+    random_generator = random.Random(arguments.seed)
+    samples_per_speaker = SAMPLES_PER_SPEAKER_BY_SPLIT[split]
+    if samples_per_speaker is None:
+        selected_utterances = list(bonafide_utterances)
+    else:
+        utterances_by_speaker: dict[str, list[BonafideUtterance]] = {}
+        for utterance in bonafide_utterances:
+            utterances_by_speaker.setdefault(utterance.speaker_id, []).append(utterance)
+        selected_utterances = []
+        for speaker_id in sorted(utterances_by_speaker):
+            selected_utterances += random_generator.sample(
+                utterances_by_speaker[speaker_id], samples_per_speaker
+            )
+        selected_utterances.sort(key=lambda utterance: bonafide_utterances.index(utterance))
+    if arguments.shuffle:
+        random_generator.shuffle(selected_utterances)
+    if arguments.limit is not None:
+        selected_utterances = selected_utterances[: arguments.limit]
+    return selected_utterances
 
 
 def normalize_words(text: str) -> list[str]:
     return re.sub(r"[^a-z0-9' ]", " ", text.lower()).split()
 
 
+# Word-level edit distance divided by the number of reference words.
 def word_error_rate(reference_text: str, hypothesis_text: str) -> float:
-    """Word-level edit distance divided by the number of reference words."""
     reference_words = normalize_words(reference_text)
     hypothesis_words = normalize_words(hypothesis_text)
     previous_row = list(range(len(hypothesis_words) + 1))
@@ -198,8 +264,8 @@ def word_error_rate(reference_text: str, hypothesis_text: str) -> float:
     return previous_row[-1] / max(len(reference_words), 1)
 
 
+# First speech start and last speech end, same VAD settings for every file.
 def detect_speech_bounds(audio: np.ndarray, vad_model) -> SpeechBounds | None:
-    """First speech start and last speech end, same VAD settings for every file."""
     speech_segments = get_speech_timestamps(
         torch.from_numpy(audio), vad_model, sampling_rate=OUTPUT_SAMPLE_RATE, speech_pad_ms=0
     )
@@ -216,16 +282,16 @@ def to_decibels(amplitude: float) -> float:
     return float(20 * np.log10(amplitude + 1e-12))
 
 
+# Samples of the leading and trailing silences, away from the speech.
 def extract_background_noise(audio: np.ndarray, speech_bounds: SpeechBounds) -> np.ndarray:
-    """Samples of the leading and trailing silences, away from the speech."""
     safety_margin = int(NOISE_SAFETY_MARGIN_SECONDS * OUTPUT_SAMPLE_RATE)
     leading_noise = audio[: max(speech_bounds.start_sample - safety_margin, 0)]
     trailing_noise = audio[speech_bounds.end_sample + safety_margin :]
     return np.concatenate([leading_noise, trailing_noise])
 
 
+# Same padding and same fades for the bonafide and the clone.
 def trim_to_speech(audio: np.ndarray, speech_bounds: SpeechBounds) -> np.ndarray:
-    """Same padding and same fades for the bonafide and the clone."""
     padding = int(SPEECH_PADDING_SECONDS * OUTPUT_SAMPLE_RATE)
     trimmed_audio = audio[
         max(speech_bounds.start_sample - padding, 0) : speech_bounds.end_sample + padding
@@ -246,6 +312,7 @@ def cosine_similarity(first_embedding: torch.Tensor, second_embedding: torch.Ten
     return float(torch.nn.functional.cosine_similarity(first_embedding, second_embedding, dim=0))
 
 
+# F5-TTS clone at its natural rate, resampled to 16 kHz.
 def generate_clone(
     tts_model: F5TTS,
     reference: BonafideUtterance,
@@ -253,7 +320,6 @@ def generate_clone(
     target_transcription: str,
     arguments: argparse.Namespace,
 ) -> np.ndarray:
-    """F5-TTS clone at its natural rate, resampled to 16 kHz."""
     clone_audio_24k, clone_sample_rate, _ = tts_model.infer(
         ref_file=str(reference.audio_path),
         ref_text=reference_transcription,
@@ -284,16 +350,17 @@ def mean_of(pairs: list[dict], column: str, absolute: bool = False) -> float | N
     return round(float(np.mean(np.abs(values) if absolute else values)), 4)
 
 
+# Everything needed to trace and reproduce a run, plus its results.
 def build_run_record(
     run_id: str,
     run_status: str,
     arguments: argparse.Namespace,
     compute_device: str,
+    transcriber: "Transcriber",
     generated_pairs: list[dict],
     skipped_utterance_ids: list[str],
     elapsed_seconds: float,
 ) -> dict:
-    """Everything needed to trace and reproduce a run, plus its results."""
     tts_parameters = run_log.function_defaults(F5TTS.infer)
     tts_parameters.update(nfe_step=arguments.nfe_step, seed=arguments.seed, fix_duration=None)
     vad_parameters = run_log.function_defaults(get_speech_timestamps)
@@ -317,11 +384,17 @@ def build_run_record(
                 split: str(ASVSPOOF_ROOT / "ASVspoof2019_LA_cm_protocols" / PROTOCOL_FILE_BY_SPLIT[split])
                 for split in arguments.splits
             },
-            "sampling": "shuffled with --seed, then --limit" if arguments.shuffle else "protocol order, then --limit",
+            "samples_per_speaker_by_split": {split: SAMPLES_PER_SPEAKER_BY_SPLIT[split] for split in arguments.splits},
+            "sampling": (
+                "per-speaker sample drawn with --seed from the full protocol, "
+                + ("shuffled with --seed, " if arguments.shuffle else "protocol order, ")
+                + "then --limit, then already generated pairs removed"
+            ),
             "generated_utterance_ids": "manifest.csv rows with this run_id",
         },
         "generation": {
-            "whisper_model": WHISPER_MODEL,
+            "whisper_backend": transcriber.backend,
+            "whisper_model": transcriber.model_name,
             "whisper_language": WHISPER_LANGUAGE,
             "reference_rule": "longest other bonafide utterance of the same speaker in the same split",
             "tts_model": TTS_MODEL,
@@ -368,7 +441,9 @@ def main() -> None:
     argument_parser.add_argument(
         "--splits", nargs="+", choices=list(PROTOCOL_FILE_BY_SPLIT), default=list(PROTOCOL_FILE_BY_SPLIT)
     )
-    argument_parser.add_argument("--limit", type=int, help="max new pairs per split (for testing)")
+    argument_parser.add_argument(
+        "--limit", type=int, help="keep only the first N selected utterances per split (for testing)"
+    )
     argument_parser.add_argument(
         "--shuffle", action="store_true", help="random order (fixed by --seed), to sample all speakers"
     )
@@ -380,8 +455,13 @@ def main() -> None:
     run_id = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     run_start = time.perf_counter()
 
-    #mps is for mac device
-    compute_device = "mps" if torch.backends.mps.is_available() else "cpu"
+    # cuda for cloud GPUs, mps for Apple Silicon
+    if torch.cuda.is_available():
+        compute_device = "cuda"
+    elif torch.backends.mps.is_available():
+        compute_device = "mps"
+    else:
+        compute_device = "cpu"
     
     #the manifest is a metadata catalog
     manifest_path = arguments.out_dir / "manifest.csv"
@@ -390,6 +470,7 @@ def main() -> None:
     write_header = not manifest_path.exists()
 
     tts_model = F5TTS(model=TTS_MODEL, device=compute_device)
+    transcriber = Transcriber(compute_device)
     vad_model = load_silero_vad()
     speaker_model = EncoderClassifier.from_hparams(
         source=SPEAKER_MODEL, savedir=Path.home() / ".cache" / "speechbrain" / "spkrec-ecapa-voxceleb"
@@ -417,15 +498,13 @@ def main() -> None:
                     f"{len(utterances_by_speaker)} speakers"
                 )
 
+                selected_utterances = select_utterances(split, bonafide_utterances, arguments)
                 pending_utterances = [
                     utterance
-                    for utterance in bonafide_utterances
+                    for utterance in selected_utterances
                     if utterance.utterance_id not in completed_utterance_ids
                 ]
-                if arguments.shuffle:
-                    random.Random(arguments.seed).shuffle(pending_utterances)
-                if arguments.limit is not None:
-                    pending_utterances = pending_utterances[: arguments.limit]
+                print(f"[{split}] {len(selected_utterances)} selected, {len(pending_utterances)} left to generate")
 
                 split_output_directory = arguments.out_dir / split
                 split_output_directory.mkdir(parents=True, exist_ok=True)
@@ -440,7 +519,7 @@ def main() -> None:
 
                     reference = choose_reference(target, utterances_by_speaker)
                     if reference.utterance_id not in reference_transcription_cache:
-                        reference_transcription_cache[reference.utterance_id] = transcribe(reference.audio_path)
+                        reference_transcription_cache[reference.utterance_id] = transcriber.transcribe(reference.audio_path)
                         reference_audio, _ = sf.read(reference.audio_path, dtype="float32")
                         reference_speech_bounds = detect_speech_bounds(reference_audio, vad_model)
                         assert reference_speech_bounds is not None
@@ -448,7 +527,7 @@ def main() -> None:
                             speaker_model, trim_to_speech(reference_audio, reference_speech_bounds)
                         )
                     reference_transcription = reference_transcription_cache[reference.utterance_id]
-                    target_transcription = transcribe(target.audio_path)
+                    target_transcription = transcriber.transcribe(target.audio_path)
 
                     # 1. Clone at F5-TTS's natural rate
                     generation_start = time.perf_counter()
@@ -497,7 +576,7 @@ def main() -> None:
                     # 5. Quality and gaps measured on the written files, as a detector would see them
                     written_bonafide, _ = sf.read(bonafide_path, dtype="float32")
                     written_clone, _ = sf.read(clone_path, dtype="float32")
-                    clone_transcription = transcribe(clone_path)
+                    clone_transcription = transcriber.transcribe(clone_path)
                     bonafide_embedding = speaker_embedding(speaker_model, written_bonafide)
                     clone_similarity = cosine_similarity(speaker_embedding(speaker_model, written_clone), bonafide_embedding)
                     bonafide_reference_similarity = cosine_similarity(
@@ -573,7 +652,7 @@ def main() -> None:
         run_log.append_record(
             arguments.out_dir / "runs.jsonl",
             build_run_record(
-                run_id, run_status, arguments, compute_device, generated_pairs, skipped_utterance_ids,
+                run_id, run_status, arguments, compute_device, transcriber, generated_pairs, skipped_utterance_ids,
                 time.perf_counter() - run_start,
             ),
         )

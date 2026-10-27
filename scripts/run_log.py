@@ -18,6 +18,7 @@ from pathlib import Path
 TRACKED_PACKAGES = [
     "f5-tts",
     "mlx-whisper",
+    "transformers",
     "silero-vad",
     "speechbrain",
     "torch",
@@ -34,8 +35,8 @@ def file_sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Commit and whether the working tree has uncommitted changes.
 def git_state() -> dict:
-    """Commit and whether the working tree has uncommitted changes."""
 
     def run_git(*git_arguments: str) -> str | None:
         try:
@@ -53,8 +54,8 @@ def git_state() -> dict:
     }
 
 
+# Git state plus a hash of each script, since scripts may not be committed yet.
 def code_state(script_paths: list[Path]) -> dict:
-    """Git state plus a hash of each script, since scripts may not be committed yet."""
     return {
         "git": git_state(),
         "script_sha256": {
@@ -65,8 +66,8 @@ def code_state(script_paths: list[Path]) -> dict:
     }
 
 
+# Machine, Python and versions of the libraries that shape the output.
 def environment() -> dict:
-    """Machine, Python and versions of the libraries that shape the output."""
     try:
         processor = subprocess.run(
             ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, check=True
@@ -87,8 +88,8 @@ def environment() -> dict:
     }
 
 
+# Default values of a function's parameters, keeping only those JSON can store.
 def function_defaults(function) -> dict:
-    """Default values of a function's parameters, keeping only those JSON can store."""
     defaults = {}
     for parameter_name, parameter in inspect.signature(function).parameters.items():
         default_value = parameter.default
