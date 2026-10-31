@@ -44,7 +44,8 @@ Pipeline, per bonafide utterance:
 
 Every pair goes through the same steps: an utterance that a step cannot handle
 (no speech detected, no usable reference, too little silence for the noise) is
-skipped and listed in the run's skipped_utterance_ids, never processed differently.
+skipped and listed with its reason in the run's skipped_utterances, never processed
+differently (no fallback to another reference rule).
 
 Outputs:
   outputs/mirror_pairs_v2/<split>/<utterance_id>_bonafide.flac
@@ -220,7 +221,8 @@ def longest_internal_pause_seconds(audio_path: Path, vad_model) -> float:
 
 
 # Other utterance of the speaker that F5-TTS can use as a voice sample, drawn at random
-# (seeded by the target, so the draw does not depend on the order of the run) or the longest.
+# (seeded by the target, so the draw does not depend on the order of the run) or the longest;
+# None when the speaker has no usable one.
 def choose_reference(
     target: BonafideUtterance,
     utterances_by_speaker: dict[str, list[BonafideUtterance]],
@@ -228,7 +230,7 @@ def choose_reference(
     longest_pause_cache: dict[str, float],
     reference_rule: str,
     seed: int,
-) -> BonafideUtterance:
+) -> BonafideUtterance | None:
     candidates = sorted(
         (
             utterance
@@ -250,7 +252,7 @@ def choose_reference(
             )
         if longest_pause_cache[candidate.utterance_id] <= MAXIMUM_REFERENCE_PAUSE_SECONDS:
             return candidate
-    raise ValueError(f"no usable reference for speaker {target.speaker_id}")
+    return None
 
 
 # Same Whisper model on both backends: mlx on Apple Silicon, transformers on CUDA or CPU.
@@ -441,6 +443,12 @@ def generate_clone(
     ).astype(np.float32)
 
 
+# Records why an utterance gets no pair, so the run log explains every missing pair.
+def skip_utterance(skipped_utterances: list[dict], split: str, target: BonafideUtterance, reason: str) -> None:
+    print(f"[{split}] {target.utterance_id}: {reason}, skipped")
+    skipped_utterances.append({"split": split, "utterance_id": target.utterance_id, "reason": reason})
+
+
 def load_completed_utterance_ids(manifest_path: Path) -> set[str]:
     if not manifest_path.exists():
         return set()
@@ -464,7 +472,7 @@ def build_run_record(
     compute_device: str,
     transcriber: "Transcriber",
     generated_pairs: list[dict],
-    skipped_utterance_ids: list[str],
+    skipped_utterances: list[dict],
     elapsed_seconds: float,
 ) -> dict:
     tts_parameters = run_log.function_defaults(F5TTS.infer)
@@ -548,7 +556,7 @@ def build_run_record(
         "results": {
             "pairs_generated": len(generated_pairs),
             "pairs_by_split": pairs_by_split,
-            "skipped_utterance_ids": skipped_utterance_ids,
+            "skipped_utterances": skipped_utterances,
             "elapsed_seconds": round(elapsed_seconds, 1),
             "mean_word_error_rate": mean_of(generated_pairs, "word_error_rate"),
             "mean_clone_similarity": mean_of(generated_pairs, "clone_similarity"),
@@ -614,14 +622,14 @@ def main() -> None:
     reference_embedding_cache: dict[str, torch.Tensor] = {}
     longest_pause_cache: dict[str, float] = {}
     generated_pairs: list[dict] = []
-    skipped_utterance_ids: list[str] = []
+    skipped_utterances: list[dict] = []
     run_status = "interrupted"
 
     # Logged before generating, so a run killed without reaching the finally block still leaves a trace
     run_log.append_record(
         arguments.out_dir / "runs.jsonl",
         build_run_record(
-            run_id, "started", arguments, code, compute_device, transcriber, generated_pairs, skipped_utterance_ids, 0.0
+            run_id, "started", arguments, code, compute_device, transcriber, generated_pairs, skipped_utterances, 0.0
         ),
     )
 
@@ -656,14 +664,19 @@ def main() -> None:
                     bonafide_audio, _ = sf.read(target.audio_path, dtype="float32")
                     bonafide_speech_bounds = detect_speech_bounds(bonafide_audio, vad_model)
                     if bonafide_speech_bounds is None:
-                        print(f"[{split}] {target.utterance_id}: no speech detected, skipped")
-                        skipped_utterance_ids.append(target.utterance_id)
+                        skip_utterance(skipped_utterances, split, target, "no speech detected in the bonafide")
                         continue
 
                     reference = choose_reference(
                         target, utterances_by_speaker, vad_model, longest_pause_cache,
                         arguments.reference_rule, arguments.seed,
                     )
+                    if reference is None:
+                        skip_utterance(
+                            skipped_utterances, split, target,
+                            f"no usable reference for speaker {target.speaker_id} ({arguments.reference_rule} rule)",
+                        )
+                        continue
                     if reference.utterance_id not in reference_transcription_cache:
                         reference_transcription_cache[reference.utterance_id] = transcriber.transcribe(reference.audio_path)
                         reference_audio, _ = sf.read(reference.audio_path, dtype="float32")
@@ -683,8 +696,7 @@ def main() -> None:
                     generation_duration = time.perf_counter() - generation_start
                     clone_speech_bounds = detect_speech_bounds(clone_audio, vad_model)
                     if clone_speech_bounds is None:
-                        print(f"[{split}] {target.utterance_id}: no speech detected in the clone, skipped")
-                        skipped_utterance_ids.append(target.utterance_id)
+                        skip_utterance(skipped_utterances, split, target, "no speech detected in the clone")
                         continue
 
                     # 2. Same speech loudness as the bonafide
@@ -698,8 +710,7 @@ def main() -> None:
                     noise_segments = background_noise_segments(bonafide_audio, bonafide_speech_bounds)
                     noise_source_seconds = sum(len(segment) for segment in noise_segments) / OUTPUT_SAMPLE_RATE
                     if noise_source_seconds < MINIMUM_NOISE_SECONDS:
-                        print(f"[{split}] {target.utterance_id}: too little silence to sample its noise, skipped")
-                        skipped_utterance_ids.append(target.utterance_id)
+                        skip_utterance(skipped_utterances, split, target, "too little silence to sample its noise")
                         continue
                     background_noise = np.concatenate(noise_segments)
                     clone_audio = clone_audio + loop_background_noise(noise_segments, len(clone_audio))
@@ -807,7 +818,7 @@ def main() -> None:
         run_log.append_record(
             arguments.out_dir / "runs.jsonl",
             build_run_record(
-                run_id, run_status, arguments, code, compute_device, transcriber, generated_pairs, skipped_utterance_ids,
+                run_id, run_status, arguments, code, compute_device, transcriber, generated_pairs, skipped_utterances,
                 time.perf_counter() - run_start,
             ),
         )
