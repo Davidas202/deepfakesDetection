@@ -1,5 +1,9 @@
-"""Run log shared by the scripts: one JSON line per run appended to a .jsonl file,
-so every batch can be traced back to its code, environment, parameters and results.
+"""Run log shared by the scripts: JSON lines appended to a .jsonl file, so every
+batch can be traced back to its code, environment, parameters and results.
+
+A build run writes a "started" line before generating, then a final line with the
+same run_id once it ends; the last line of a run_id holds its outcome. A run left at
+"started" was killed without reaching its end (closed terminal, crash, kill -9).
 
 Read it with:
     import pandas as pd

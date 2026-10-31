@@ -5,12 +5,17 @@ Quality filter (computed here so thresholds can change without regenerating):
   - word error rate of the clone transcription <= --max-wer
   - clone/bonafide speaker similarity >= the --similarity-percentile of the
     similarity between two real utterances of the same speaker (bonafide vs reference)
+The similarity threshold is computed once, on the train pairs of the manifest,
+and applied to every split: a threshold per split would filter each split
+differently, and computing it on eval would tune the filter on test data.
 
 Gaps are clone minus bonafide, measured by build_mirror_pairs.py on the written files.
-The speech duration gap is a synthesis trace (F5-TTS speaking rate), kept on
-purpose; the length, RMS and background noise gaps are recording-chain cues
-that should stay close to zero. The noise gap is blank when a file's edge
-silences are too short to measure, and those pairs are left out of its stats.
+Synthesis traces, kept on purpose and reported: speech duration (F5-TTS speaking
+rate) and speech RMS (the clone's peak is normalized to full scale like the corpus,
+so its loudness follows the synthetic voice's peak-to-RMS ratio). Recording-chain
+cues, which should stay close to zero: file length, peak and background noise.
+The noise gap is blank when a file's edge silences are too short to measure, and
+those pairs are left out of its stats. The peak gap is blank in v1 manifests.
 
 With --log, the thresholds and results are appended to runs.jsonl (next to the
 manifest), so the filter used for a delivery can be traced like the generation.
@@ -18,7 +23,7 @@ manifest), so the filter used for a delivery can be traced like the generation.
 Example:
     uv run python scripts/summarize_mirror_pairs.py
     uv run python scripts/summarize_mirror_pairs.py --split train --per-pair
-    uv run python scripts/summarize_mirror_pairs.py --log --note "filter for delivery v1"
+    uv run python scripts/summarize_mirror_pairs.py --log --note "filter for delivery v2"
 """
 
 import argparse
@@ -33,8 +38,9 @@ import run_log
 
 GAP_COLUMNS = {
     "speech_duration_gap_ms": "speech duration (ms)",
-    "length_gap_ms": "file length (ms)",
     "speech_rms_gap_db": "speech RMS (dB)",
+    "length_gap_ms": "file length (ms)",
+    "peak_gap_db": "peak (dB)",
     "noise_gap_db": "background noise (dB)",
 }
 
@@ -42,7 +48,7 @@ GAP_COLUMNS = {
 def gap_statistics(pairs: list[dict[str, str]]) -> dict:
     statistics = {}
     for column in GAP_COLUMNS:
-        gaps = np.array([float(pair[column]) for pair in pairs if pair[column] != ""])
+        gaps = np.array([float(pair[column]) for pair in pairs if pair.get(column, "") != ""])
         if len(gaps) == 0:
             continue
         statistics[column] = {
@@ -61,7 +67,7 @@ def print_gap_table(pairs: list[dict[str, str]], title: str) -> None:
         return
     print(f"{'gap (clone - bonafide)':24}{'mean':>9}{'mean |gap|':>12}{'std':>9}{'max |gap|':>11}")
     for column, label in GAP_COLUMNS.items():
-        gaps = np.array([float(pair[column]) for pair in pairs if pair[column] != ""])
+        gaps = np.array([float(pair[column]) for pair in pairs if pair.get(column, "") != ""])
         if len(gaps) == 0:
             print(f"{label:24}{'not measurable':>41}")
             continue
@@ -78,7 +84,7 @@ def print_gap_table(pairs: list[dict[str, str]], title: str) -> None:
 
 def main() -> None:
     argument_parser = argparse.ArgumentParser(description="Summarize mirror pair quality and gaps.")
-    argument_parser.add_argument("--manifest", type=Path, default=Path("outputs/mirror_pairs/manifest.csv"))
+    argument_parser.add_argument("--manifest", type=Path, default=Path("outputs/mirror_pairs_v2/manifest.csv"))
     argument_parser.add_argument("--split", help="only this split")
     argument_parser.add_argument("--per-pair", action="store_true", help="print every pair")
     argument_parser.add_argument("--max-wer", type=float, default=0.1)
@@ -88,14 +94,19 @@ def main() -> None:
     arguments = argument_parser.parse_args()
 
     with arguments.manifest.open(newline="") as manifest_file:
-        pairs = [row for row in csv.DictReader(manifest_file) if arguments.split in (None, row["split"])]
+        all_pairs = list(csv.DictReader(manifest_file))
+    pairs = [pair for pair in all_pairs if arguments.split in (None, pair["split"])]
     if not pairs:
         print("No pairs.")
         return
+    train_pairs = [pair for pair in all_pairs if pair["split"] == "train"]
+    if not train_pairs:
+        sys.exit("No train pairs in the manifest: the similarity threshold is computed on train.")
 
     real_similarities = np.array([float(pair["bonafide_reference_similarity"]) for pair in pairs])
     clone_similarities = np.array([float(pair["clone_similarity"]) for pair in pairs])
-    similarity_threshold = float(np.percentile(real_similarities, arguments.similarity_percentile))
+    train_real_similarities = np.array([float(pair["bonafide_reference_similarity"]) for pair in train_pairs])
+    similarity_threshold = float(np.percentile(train_real_similarities, arguments.similarity_percentile))
     for pair in pairs:
         pair["passes_wer"] = str(float(pair["word_error_rate"]) <= arguments.max_wer)
         pair["passes_similarity"] = str(float(pair["clone_similarity"]) >= similarity_threshold)
@@ -112,7 +123,7 @@ def main() -> None:
             print(
                 f"{pair['utterance_id']:14}"
                 + "".join(
-                    f"{float(pair[column]):>22.2f}" if pair[column] != "" else f"{'-':>22}"
+                    f"{float(pair[column]):>22.2f}" if pair.get(column, "") != "" else f"{'-':>22}"
                     for column in GAP_COLUMNS
                 )
                 + f"{float(pair['word_error_rate']):>7.2f}{float(pair['clone_similarity']):>11.3f}"
@@ -133,7 +144,10 @@ def main() -> None:
     print(f"\nSpeaker similarity to the bonafide (ECAPA cosine)")
     print(f"  real (reference vs bonafide): mean {real_similarities.mean():.3f}, std {real_similarities.std():.3f}")
     print(f"  clone vs bonafide           : mean {clone_similarities.mean():.3f}, std {clone_similarities.std():.3f}")
-    print(f"  threshold (p{arguments.similarity_percentile:g} of real)    : {similarity_threshold:.3f}")
+    print(
+        f"  threshold (p{arguments.similarity_percentile:g} of real, {len(train_pairs)} train pairs): "
+        f"{similarity_threshold:.3f}"
+    )
     print(f"Quality filter")
     print(f"  WER <= {arguments.max_wer:g}            : {sum(p['passes_wer'] == 'True' for p in pairs)}/{len(pairs)}")
     print(f"  similarity >= threshold : {sum(p['passes_similarity'] == 'True' for p in pairs)}/{len(pairs)}")
@@ -161,6 +175,8 @@ def main() -> None:
                     "similarity_percentile": arguments.similarity_percentile,
                     "similarity_threshold": round(similarity_threshold, 4),
                     "similarity_rule": "clone vs bonafide >= percentile of reference vs bonafide (real/real)",
+                    "similarity_threshold_source": "train pairs of the manifest, applied to every split",
+                    "similarity_threshold_train_pairs": len(train_pairs),
                 },
                 "results": {
                     "pairs": len(pairs),

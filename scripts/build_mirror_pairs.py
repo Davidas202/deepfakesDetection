@@ -9,16 +9,32 @@ not forced to follow the bonafide's timing, so this is not a resynthesis.
 Pipeline, per bonafide utterance:
   1. Transcribe it with Whisper to get the text the clone must say (mlx-whisper
      on Apple Silicon, transformers elsewhere).
-  2. Reference voice: the longest *other* bonafide utterance of the same
-     speaker in the same split (so the clone never sees its target audio).
+  2. Reference voice: an *other* bonafide utterance of the same speaker in the
+     same split (so the clone never sees its target audio), from 3 s (F5-TTS
+     clones a voice poorly from less) to 12 s (F5-TTS clips longer references),
+     with no pause longer than 1 s inside its speech (F5-TTS would read it as a
+     very slow speaker). --reference-rule random (default) draws it uniformly
+     among those, with a seed made of --seed and the target's id, so each speaker's
+     clones come from many recordings and a resumed run draws the same reference;
+     --reference-rule longest takes the longest one, as v1 did (one reference per
+     speaker), to compare both rules.
   3. F5-TTS clone at its natural rate, resampled to 16 kHz.
   4. Speech bounds of both files (silero-vad, same settings): first speech
      start, last speech end.
-  5. Clone speech RMS matched to the bonafide speech RMS.
+  5. Clone speech RMS matched to the bonafide speech RMS, which sets the level
+     of the noise added next relative to the clone's speech.
   6. Background noise taken from the bonafide's silences added under the clone
      (F5-TTS silences are near digital zero, the bonafide's are around -55 dBFS).
+     The leading and trailing silences are joined, then looped to the clone's
+     length, with an equal-power crossfade at every junction so the noise has no
+     jump. Real noise is kept rather than synthesized from its spectrum, which would
+     be stationary and Gaussian, unlike a room. A bonafide with too little silence
+     to sample its noise is skipped, so every clone gets the noise.
   7. Both files trimmed to their speech, with the same padding and the same
-     fades, then written as mono 16-bit FLAC at 16 kHz.
+     fades. The clone's peak is then normalized to full scale, as every file of
+     ASVspoof 2019 is (one sample at full scale). This undoes step 5's match, so the
+     remaining speech RMS gap comes from the synthetic voice's peak-to-RMS ratio and
+     is reported as a synthesis trace. Both written as mono 16-bit FLAC at 16 kHz.
   8. Quality and gap measurements: word error rate of the clone, speaker
      similarity (ECAPA) of clone vs bonafide next to the similarity of two real
      utterances of the speaker, and clone - bonafide gaps. The background noise
@@ -26,12 +42,18 @@ Pipeline, per bonafide utterance:
      silences vs F5-TTS pauses with the added noise); the other gaps are
      measured on the written files.
 
+Every pair goes through the same steps: an utterance that a step cannot handle
+(no speech detected, no usable reference, too little silence for the noise) is
+skipped and listed in the run's skipped_utterance_ids, never processed differently.
+
 Outputs:
-  outputs/mirror_pairs/<split>/<utterance_id>_bonafide.flac
-  outputs/mirror_pairs/<split>/<utterance_id>_clone.flac
-  outputs/mirror_pairs/manifest.csv  (one row per pair with its measurements and run_id)
-  outputs/mirror_pairs/runs.jsonl    (one line per run: code, environment, every
-                                      parameter and the run's results; see run_log.py)
+  outputs/mirror_pairs_v2/<split>/<utterance_id>_bonafide.flac
+  outputs/mirror_pairs_v2/<split>/<utterance_id>_clone.flac
+  outputs/mirror_pairs_v2/manifest.csv  (one row per pair with its measurements and run_id)
+  outputs/mirror_pairs_v2/runs.jsonl    (per run: a "started" line once the models are
+                                         loaded, then a line with the final status and results;
+                                         code, environment and every parameter in both; see run_log.py)
+  outputs/mirror_pairs/ holds v1 (clone peak left below full scale), kept for traceability.
 
 Bonafide utterances per split (SAMPLES_PER_SPEAKER_BY_SPLIT): all of train
 (2580), 15 per speaker in dev (20 speakers, 300) and 5 per speaker in eval
@@ -45,12 +67,14 @@ Example (20 random pairs from train to check everything works):
     uv run python scripts/build_mirror_pairs.py --splits train --limit 20 --shuffle \
         --note "test of the pipeline"
 
-Full dataset (on a CUDA machine, data/LA next to scripts/):
-    uv run python scripts/build_mirror_pairs.py --note "mirror pairs v1"
+Full dataset, all of it on the same machine so every pair has the same Whisper
+backend and numerics (on ICE: slurm/build_mirror_pairs.sh):
+    uv run python scripts/build_mirror_pairs.py --note "mirror pairs v2"
 """
 
 import argparse
 import csv
+import math
 import random
 import re
 import sys
@@ -62,6 +86,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import soxr
+import f5_tts.infer.utils_infer as f5_inference_utilities
 import torch
 from f5_tts.api import F5TTS
 from silero_vad import get_speech_timestamps, load_silero_vad
@@ -69,7 +94,7 @@ from speechbrain.inference.speaker import EncoderClassifier
 
 import run_log
 
-DATASET_VERSION = "v1"  # bump whenever the pipeline changes the audio it writes
+DATASET_VERSION = "v2"  # bump whenever the pipeline changes the audio it writes
 MLX_WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 TRANSFORMERS_WHISPER_MODEL = "openai/whisper-large-v3-turbo"
 WHISPER_LANGUAGE = "en"
@@ -85,10 +110,20 @@ PROTOCOL_FILE_BY_SPLIT = {
 # None keeps every bonafide utterance of the split
 SAMPLES_PER_SPEAKER_BY_SPLIT = {"train": None, "dev": 15, "eval": 5}
 
+# F5-TTS splits a text longer than its reference allows into chunks generated in
+# parallel threads, which crashes PyTorch on MPS and leaves junctions in the clone.
+# Reference plus target stays well under F5's 30 s limit for ASVspoof sentences,
+# so every sentence is generated in one pass.
+f5_inference_utilities.chunk_text = lambda text, max_chars=135: [text]
+
 SPEECH_PADDING_SECONDS = 0.03  # kept around the speech when trimming, same for both files
 FADE_SECONDS = 0.01  # fade in and out applied to both files after trimming
 NOISE_SAFETY_MARGIN_SECONDS = 0.1  # distance from speech before a sample counts as background noise
 MINIMUM_NOISE_SECONDS = 0.1  # below this, a file has too little silence to sample or measure noise
+NOISE_CROSSFADE_SECONDS = 0.03  # overlap at each junction of the looped noise
+MINIMUM_REFERENCE_SECONDS = 3.0  # F5-TTS clones a voice poorly from a shorter sample
+MAXIMUM_REFERENCE_SECONDS = 12.0  # F5-TTS clips longer references, which no longer match their text
+MAXIMUM_REFERENCE_PAUSE_SECONDS = 1.0  # longest pause allowed between speech segments of a reference
 
 MANIFEST_COLUMNS = [
     "run_id",
@@ -102,6 +137,8 @@ MANIFEST_COLUMNS = [
     "clone_transcription",
     "word_error_rate",
     "reference_utterance_id",
+    "reference_rule",
+    "reference_seconds",
     "reference_transcription",
     "clone_similarity",
     "bonafide_reference_similarity",
@@ -115,6 +152,9 @@ MANIFEST_COLUMNS = [
     "bonafide_speech_rms_db",
     "clone_speech_rms_db",
     "speech_rms_gap_db",
+    "bonafide_peak_db",
+    "clone_peak_db",
+    "peak_gap_db",
     "clone_noise_source_seconds",
     "bonafide_noise_db",
     "clone_noise_db",
@@ -166,15 +206,51 @@ def load_bonafide_utterances(split: str) -> list[BonafideUtterance]:
     return bonafide_utterances
 
 
-def choose_reference(
-    target: BonafideUtterance, utterances_by_speaker: dict[str, list[BonafideUtterance]]
-) -> BonafideUtterance:
-    candidates = [
-        utterance
-        for utterance in utterances_by_speaker[target.speaker_id]
-        if utterance.utterance_id != target.utterance_id
+# Longest pause between two speech segments, same VAD settings as the speech bounds.
+def longest_internal_pause_seconds(audio_path: Path, vad_model) -> float:
+    audio, _ = sf.read(audio_path, dtype="float32")
+    speech_segments = get_speech_timestamps(
+        torch.from_numpy(audio), vad_model, sampling_rate=OUTPUT_SAMPLE_RATE, speech_pad_ms=0
+    )
+    pauses = [
+        (next_segment["start"] - segment["end"]) / OUTPUT_SAMPLE_RATE
+        for segment, next_segment in zip(speech_segments, speech_segments[1:])
     ]
-    return max(candidates, key=lambda utterance: utterance.duration)
+    return max(pauses, default=0.0)
+
+
+# Other utterance of the speaker that F5-TTS can use as a voice sample, drawn at random
+# (seeded by the target, so the draw does not depend on the order of the run) or the longest.
+def choose_reference(
+    target: BonafideUtterance,
+    utterances_by_speaker: dict[str, list[BonafideUtterance]],
+    vad_model,
+    longest_pause_cache: dict[str, float],
+    reference_rule: str,
+    seed: int,
+) -> BonafideUtterance:
+    candidates = sorted(
+        (
+            utterance
+            for utterance in utterances_by_speaker[target.speaker_id]
+            if utterance.utterance_id != target.utterance_id
+            and MINIMUM_REFERENCE_SECONDS <= utterance.duration <= MAXIMUM_REFERENCE_SECONDS
+        ),
+        key=lambda utterance: utterance.utterance_id,
+    )
+    if reference_rule == "longest":
+        candidates.sort(key=lambda utterance: utterance.duration, reverse=True)
+    else:
+        # The first usable candidate of a random order is a uniform draw among the usable ones
+        random.Random(f"{seed}:{target.utterance_id}").shuffle(candidates)
+    for candidate in candidates:
+        if candidate.utterance_id not in longest_pause_cache:
+            longest_pause_cache[candidate.utterance_id] = longest_internal_pause_seconds(
+                candidate.audio_path, vad_model
+            )
+        if longest_pause_cache[candidate.utterance_id] <= MAXIMUM_REFERENCE_PAUSE_SECONDS:
+            return candidate
+    raise ValueError(f"no usable reference for speaker {target.speaker_id}")
 
 
 # Same Whisper model on both backends: mlx on Apple Silicon, transformers on CUDA or CPU.
@@ -290,6 +366,35 @@ def extract_background_noise(audio: np.ndarray, speech_bounds: SpeechBounds) -> 
     return np.concatenate([leading_noise, trailing_noise])
 
 
+# Leading and trailing silences long enough to be crossfaded at both ends when looped.
+def background_noise_segments(audio: np.ndarray, speech_bounds: SpeechBounds) -> list[np.ndarray]:
+    safety_margin = int(NOISE_SAFETY_MARGIN_SECONDS * OUTPUT_SAMPLE_RATE)
+    crossfade_length = int(NOISE_CROSSFADE_SECONDS * OUTPUT_SAMPLE_RATE)
+    leading_noise = audio[: max(speech_bounds.start_sample - safety_margin, 0)]
+    trailing_noise = audio[speech_bounds.end_sample + safety_margin :]
+    return [segment for segment in (leading_noise, trailing_noise) if len(segment) >= 2 * crossfade_length]
+
+
+# Joins segments with an equal-power crossfade, which keeps the level of uncorrelated noise constant.
+def crossfade_concatenate(segments: list[np.ndarray], crossfade_length: int) -> np.ndarray:
+    fade_position = np.linspace(0.0, 1.0, crossfade_length, dtype=np.float32)
+    fade_in = np.sin(fade_position * np.pi / 2)
+    fade_out = np.cos(fade_position * np.pi / 2)
+    joined = segments[0]
+    for segment in segments[1:]:
+        overlap = joined[-crossfade_length:] * fade_out + segment[:crossfade_length] * fade_in
+        joined = np.concatenate([joined[:-crossfade_length], overlap, segment[crossfade_length:]])
+    return joined
+
+
+# Noise segments joined, then repeated with crossfades until they cover the requested length.
+def loop_background_noise(segments: list[np.ndarray], length: int) -> np.ndarray:
+    crossfade_length = int(NOISE_CROSSFADE_SECONDS * OUTPUT_SAMPLE_RATE)
+    noise = crossfade_concatenate(segments, crossfade_length)
+    copies = max(1, math.ceil((length - crossfade_length) / (len(noise) - crossfade_length)))
+    return crossfade_concatenate([noise] * copies, crossfade_length)[:length]
+
+
 # Same padding and same fades for the bonafide and the clone.
 def trim_to_speech(audio: np.ndarray, speech_bounds: SpeechBounds) -> np.ndarray:
     padding = int(SPEECH_PADDING_SECONDS * OUTPUT_SAMPLE_RATE)
@@ -355,6 +460,7 @@ def build_run_record(
     run_id: str,
     run_status: str,
     arguments: argparse.Namespace,
+    code: dict,
     compute_device: str,
     transcriber: "Transcriber",
     generated_pairs: list[dict],
@@ -376,7 +482,7 @@ def build_run_record(
         "note": arguments.note,
         "command": " ".join(sys.argv),
         "arguments": {name: str(value) if isinstance(value, Path) else value for name, value in vars(arguments).items()},
-        "code": run_log.code_state([Path(__file__), Path(run_log.__file__)]),
+        "code": code,
         "environment": {**run_log.environment(), "compute_device": compute_device},
         "data": {
             "corpus": "ASVspoof 2019 LA",
@@ -396,19 +502,39 @@ def build_run_record(
             "whisper_backend": transcriber.backend,
             "whisper_model": transcriber.model_name,
             "whisper_language": WHISPER_LANGUAGE,
-            "reference_rule": "longest other bonafide utterance of the same speaker in the same split",
+            "reference_rule": arguments.reference_rule,
+            "reference_rule_description": (
+                (
+                    "uniform draw, seeded by --seed and the target utterance id, among the "
+                    if arguments.reference_rule == "random"
+                    else "longest of the "
+                )
+                + "other bonafide utterances of the same speaker in the same split, "
+                f"from {MINIMUM_REFERENCE_SECONDS} s to {MAXIMUM_REFERENCE_SECONDS} s, no pause longer than "
+                f"{MAXIMUM_REFERENCE_PAUSE_SECONDS} s between speech segments"
+            ),
             "tts_model": TTS_MODEL,
             "tts_parameters": tts_parameters,
+            "tts_text_chunking": "disabled, whole sentence generated in one pass",
         },
         "post_processing": {
             "resampling": f"soxr VHQ, 24 kHz -> {OUTPUT_SAMPLE_RATE} Hz",
             "vad": {"model": "silero-vad", "bounds": "first speech start, last speech end", **vad_parameters},
             "speech_padding_seconds": SPEECH_PADDING_SECONDS,
             "fade_seconds": FADE_SECONDS,
-            "loudness": "clone speech RMS matched to bonafide speech RMS",
+            "loudness": (
+                "clone speech RMS matched to bonafide speech RMS before adding the noise; "
+                "undone by the peak normalization, so only the noise-to-speech level is kept"
+            ),
+            "peak": "clone peak normalized to full scale (1.0) after trimming, as every ASVspoof 2019 file",
             "background_noise": {
                 "enabled": True,
-                "source": "bonafide leading + trailing silences, looped under the whole clone",
+                "source": (
+                    "bonafide leading + trailing silences (each at least 2 crossfades long), joined and "
+                    "looped under the whole clone with an equal-power crossfade at every junction"
+                ),
+                "crossfade_seconds": NOISE_CROSSFADE_SECONDS,
+                "too_little_silence": "pair skipped",
                 "safety_margin_seconds": NOISE_SAFETY_MARGIN_SECONDS,
                 "minimum_seconds": MINIMUM_NOISE_SECONDS,
             },
@@ -447,13 +573,21 @@ def main() -> None:
     argument_parser.add_argument(
         "--shuffle", action="store_true", help="random order (fixed by --seed), to sample all speakers"
     )
-    argument_parser.add_argument("--out-dir", type=Path, default=Path("outputs/mirror_pairs"))
+    argument_parser.add_argument("--out-dir", type=Path, default=Path("outputs/mirror_pairs_v2"))
     argument_parser.add_argument("--nfe-step", type=int, default=32)
     argument_parser.add_argument("--seed", type=int, default=7030)
+    argument_parser.add_argument(
+        "--reference-rule",
+        choices=["random", "longest"],
+        default="random",
+        help="random: uniform draw among the usable references (seeded by the target); longest: as in v1",
+    )
     argument_parser.add_argument("--note", default="", help="why this run was made, saved in runs.jsonl")
     arguments = argument_parser.parse_args()
     run_id = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     run_start = time.perf_counter()
+    # Taken at launch, so editing the scripts during a run does not change what is logged
+    code = run_log.code_state([Path(__file__), Path(run_log.__file__)])
 
     # cuda for cloud GPUs, mps for Apple Silicon
     if torch.cuda.is_available():
@@ -478,9 +612,18 @@ def main() -> None:
     assert speaker_model is not None
     reference_transcription_cache: dict[str, str] = {}
     reference_embedding_cache: dict[str, torch.Tensor] = {}
+    longest_pause_cache: dict[str, float] = {}
     generated_pairs: list[dict] = []
     skipped_utterance_ids: list[str] = []
     run_status = "interrupted"
+
+    # Logged before generating, so a run killed without reaching the finally block still leaves a trace
+    run_log.append_record(
+        arguments.out_dir / "runs.jsonl",
+        build_run_record(
+            run_id, "started", arguments, code, compute_device, transcriber, generated_pairs, skipped_utterance_ids, 0.0
+        ),
+    )
 
     try:
         with manifest_path.open("a", newline="") as manifest_file:
@@ -517,7 +660,10 @@ def main() -> None:
                         skipped_utterance_ids.append(target.utterance_id)
                         continue
 
-                    reference = choose_reference(target, utterances_by_speaker)
+                    reference = choose_reference(
+                        target, utterances_by_speaker, vad_model, longest_pause_cache,
+                        arguments.reference_rule, arguments.seed,
+                    )
                     if reference.utterance_id not in reference_transcription_cache:
                         reference_transcription_cache[reference.utterance_id] = transcriber.transcribe(reference.audio_path)
                         reference_audio, _ = sf.read(reference.audio_path, dtype="float32")
@@ -548,11 +694,15 @@ def main() -> None:
                     clone_speech = clone_audio[clone_speech_bounds.start_sample : clone_speech_bounds.end_sample]
                     clone_audio = clone_audio * (root_mean_square(bonafide_speech) / root_mean_square(clone_speech))
 
-                    # 3. Bonafide background noise, looped, under the whole clone
-                    background_noise = extract_background_noise(bonafide_audio, bonafide_speech_bounds)
-                    noise_source_seconds = len(background_noise) / OUTPUT_SAMPLE_RATE
-                    if noise_source_seconds >= MINIMUM_NOISE_SECONDS:
-                        clone_audio = clone_audio + np.resize(background_noise, len(clone_audio))
+                    # 3. Bonafide background noise, looped with crossfades, under the whole clone
+                    noise_segments = background_noise_segments(bonafide_audio, bonafide_speech_bounds)
+                    noise_source_seconds = sum(len(segment) for segment in noise_segments) / OUTPUT_SAMPLE_RATE
+                    if noise_source_seconds < MINIMUM_NOISE_SECONDS:
+                        print(f"[{split}] {target.utterance_id}: too little silence to sample its noise, skipped")
+                        skipped_utterance_ids.append(target.utterance_id)
+                        continue
+                    background_noise = np.concatenate(noise_segments)
+                    clone_audio = clone_audio + loop_background_noise(noise_segments, len(clone_audio))
 
                     # Noise in the clone's own pauses, now that the bonafide noise is under it
                     clone_silence = extract_background_noise(clone_audio, clone_speech_bounds)
@@ -561,12 +711,10 @@ def main() -> None:
                     bonafide_noise_db = to_decibels(root_mean_square(background_noise)) if noise_measurable else None
                     clone_noise_db = to_decibels(root_mean_square(clone_silence)) if noise_measurable else None
 
-                    # 4. Both trimmed to their speech the same way
+                    # 4. Both trimmed to their speech the same way, clone peak at full scale like the corpus
                     trimmed_bonafide = trim_to_speech(bonafide_audio, bonafide_speech_bounds)
                     trimmed_clone = trim_to_speech(clone_audio, clone_speech_bounds)
-                    peak_amplitude = float(np.abs(trimmed_clone).max())
-                    if peak_amplitude > 1.0:
-                        trimmed_clone = trimmed_clone / peak_amplitude * 0.99
+                    trimmed_clone = trimmed_clone / float(np.abs(trimmed_clone).max())
 
                     bonafide_path = split_output_directory / f"{target.utterance_id}_bonafide.flac"
                     clone_path = split_output_directory / f"{target.utterance_id}_clone.flac"
@@ -585,6 +733,8 @@ def main() -> None:
                     padding = int(SPEECH_PADDING_SECONDS * OUTPUT_SAMPLE_RATE)
                     bonafide_speech_rms_db = to_decibels(root_mean_square(written_bonafide[padding:-padding]))
                     clone_speech_rms_db = to_decibels(root_mean_square(written_clone[padding:-padding]))
+                    bonafide_peak_db = to_decibels(float(np.abs(written_bonafide).max()))
+                    clone_peak_db = to_decibels(float(np.abs(written_clone).max()))
                     bonafide_length = len(written_bonafide) / OUTPUT_SAMPLE_RATE
                     clone_length = len(written_clone) / OUTPUT_SAMPLE_RATE
                     speech_duration_gap = clone_speech_bounds.duration_seconds - bonafide_speech_bounds.duration_seconds
@@ -602,6 +752,8 @@ def main() -> None:
                         "clone_transcription": clone_transcription,
                         "word_error_rate": f"{clone_word_error_rate:.3f}",
                         "reference_utterance_id": reference.utterance_id,
+                        "reference_rule": arguments.reference_rule,
+                        "reference_seconds": f"{reference.duration:.3f}",
                         "reference_transcription": reference_transcription,
                         "clone_similarity": f"{clone_similarity:.4f}",
                         "bonafide_reference_similarity": f"{bonafide_reference_similarity:.4f}",
@@ -615,6 +767,9 @@ def main() -> None:
                         "bonafide_speech_rms_db": f"{bonafide_speech_rms_db:.2f}",
                         "clone_speech_rms_db": f"{clone_speech_rms_db:.2f}",
                         "speech_rms_gap_db": f"{clone_speech_rms_db - bonafide_speech_rms_db:.2f}",
+                        "bonafide_peak_db": f"{bonafide_peak_db:.2f}",
+                        "clone_peak_db": f"{clone_peak_db:.2f}",
+                        "peak_gap_db": f"{clone_peak_db - bonafide_peak_db:.2f}",
                         "clone_noise_source_seconds": f"{clone_noise_source_seconds:.3f}",
                         "bonafide_noise_db": f"{bonafide_noise_db:.2f}" if bonafide_noise_db is not None else "",
                         "clone_noise_db": f"{clone_noise_db:.2f}" if clone_noise_db is not None else "",
@@ -652,7 +807,7 @@ def main() -> None:
         run_log.append_record(
             arguments.out_dir / "runs.jsonl",
             build_run_record(
-                run_id, run_status, arguments, compute_device, transcriber, generated_pairs, skipped_utterance_ids,
+                run_id, run_status, arguments, code, compute_device, transcriber, generated_pairs, skipped_utterance_ids,
                 time.perf_counter() - run_start,
             ),
         )
