@@ -2,7 +2,7 @@
 #SBATCH --job-name=train_mirror
 #SBATCH --partition=batch_gpu
 #SBATCH --gres=shard:2
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=1-00:00:00
 #SBATCH --output=logs/%x_%j.out
@@ -14,6 +14,10 @@
 # --corpus is read here; everything else goes to main_SSL_LA.py.
 # Checkpoints: external/SSL_Anti-spoofing/models/<tag>/epoch_N.pth (about 1.2 GB each).
 # Submit from ~/deepfakesDetection (logs/ must exist there).
+# The authors' checkpoint was saved from nn.DataParallel (keys prefixed with "module."),
+# which main_SSL_LA.py cannot load; make the unprefixed copy once, on the login node:
+#   python -c "import torch; s = torch.load('poids/Best_LA_model_for_DF.pth', map_location='cpu'); \
+#     torch.save({k.removeprefix('module.'): v for k, v in s.items()}, 'poids/Best_LA_model_for_DF_nomodule.pth')"
 
 REPO=~/deepfakesDetection
 CORPUS=""
@@ -30,5 +34,5 @@ export PYTHONUNBUFFERED=1
 cd "$REPO/external/SSL_Anti-spoofing"
 python main_SSL_LA.py --track LA --loss WCE --lr 0.000001 \
   --database_path "$REPO/data/LA/" --protocols_path "$CORPUS/protocols/" \
-  --model_path "$REPO/poids/Best_LA_model_for_DF.pth" \
+  --model_path "$REPO/poids/Best_LA_model_for_DF_nomodule.pth" \
   "${MAIN_ARGUMENTS[@]}"
