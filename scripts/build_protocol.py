@@ -1,5 +1,5 @@
 """Build the training corpus of the detector: ASVspoof 2019 LA plus the mirror pairs,
-laid out the way main_SSL_LA.py (Tak et al., SSL_Anti-spoofing) expects, so its
+in the layout main_SSL_LA.py (Tak et al., SSL_Anti-spoofing) expects, so its
 training code runs unchanged.
 
 main_SSL_LA.py reads, with --database_path DB/ and --protocols_path PR/:
@@ -9,13 +9,18 @@ main_SSL_LA.py reads, with --database_path DB/ and --protocols_path PR/:
   DB/ASVspoof2019_LA_dev/flac/<key>.flac
 and parses each protocol line as "speaker key - attack label".
 
-This script writes that layout under --out with symbolic links (no audio is copied):
-  - every line of the original train and dev protocols, linked to data/LA;
-  - for each mirror pair of the split, two lines: <utterance_id>_pair_bonafide
-    (label bonafide, attack "-") and <utterance_id>_pair_clone (label spoof,
-    attack --clone-attack), linked to the pair's files. The pair's bonafide is the
-    trimmed copy written with the clone, not the original, so the pair differs only
-    by the synthesis.
+The home directory on ICE allows 250,000 files, and data/LA already holds about
+122,000, so the original audio is not linked again: --database_path stays data/LA/.
+This script only
+  - links each mirror pair file of the split into data/LA/ASVspoof2019_LA_<split>/flac/,
+    as <utterance_id>_pair_bonafide.flac (label bonafide, attack "-") and
+    <utterance_id>_pair_clone.flac (label spoof, attack --clone-attack); the pair's
+    bonafide is the trimmed copy written with the clone, not the original, so the pair
+    differs only by the synthesis;
+  - writes the protocols under --out/protocols/: every original line of the split,
+    then the pair lines.
+The links do not change the original protocols, so data/LA stays usable as before;
+they can be removed with: find data/LA -name '*_pair_*.flac' -delete
 Pairs of the eval split are never added: they stay for the final test.
 
 Example:
@@ -47,6 +52,10 @@ SPLITS = list(PROTOCOL_FILE_BY_SPLIT)
 def link(target: Path, link_path: Path) -> None:
     if not target.exists():
         raise FileNotFoundError(f"missing audio file: {target}")
+    if link_path.is_symlink():
+        if Path(os.readlink(link_path)) == target:
+            return  # already linked by an earlier build
+        raise FileExistsError(f"{link_path} already points to {os.readlink(link_path)}")
     os.symlink(target, link_path)
 
 
@@ -102,8 +111,7 @@ def main() -> None:
 
     counts: dict[str, dict] = {}
     for split in SPLITS:
-        audio_directory = arguments.out / f"ASVspoof2019_LA_{split}" / "flac"
-        audio_directory.mkdir(parents=True)
+        audio_directory = la_root / f"ASVspoof2019_LA_{split}" / "flac"
         originals = original_entries(la_root, split)
         pairs = [] if arguments.no_pairs else pair_entries(
             arguments.manifest, split, arguments.clone_attack, arguments.max_wer
@@ -112,7 +120,11 @@ def main() -> None:
             originals, pairs = originals[: arguments.limit], pairs[: 2 * arguments.limit]
 
         with open(protocol_directory / PROTOCOL_FILE_BY_SPLIT[split], "w") as protocol_file:
-            for protocol_line, audio_path in originals + pairs:
+            for protocol_line, audio_path in originals:
+                if not audio_path.exists():
+                    raise FileNotFoundError(f"missing audio file: {audio_path}")
+                protocol_file.write(protocol_line + "\n")
+            for protocol_line, audio_path in pairs:
                 key = protocol_line.split()[1]
                 link(audio_path, audio_directory / f"{key}.flac")
                 protocol_file.write(protocol_line + "\n")
@@ -134,7 +146,7 @@ def main() -> None:
     }
     (arguments.out / "build_info.json").write_text(json.dumps(build_info, indent=2) + "\n")
     print(f"Corpus written in {arguments.out}")
-    print(f"  --database_path {arguments.out.resolve()}/  --protocols_path {(arguments.out / 'protocols').resolve()}/")
+    print(f"  --database_path {la_root}/  --protocols_path {(arguments.out / 'protocols').resolve()}/")
 
 
 if __name__ == "__main__":
