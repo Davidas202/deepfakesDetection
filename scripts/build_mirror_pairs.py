@@ -6,10 +6,10 @@ pauses, voice rendering), not by the recording chain (edge silences, digitally
 perfect silences, loudness). Synthesis traces are kept as they are; the clone is
 not forced to follow the bonafide's timing, so this is not a resynthesis.
 
-Pipeline, per bonafide utterance:
+Pipeline, per bonafide recording:
   1. Transcribe it with Whisper to get the text the clone must say (mlx-whisper
      on Apple Silicon, transformers elsewhere).
-  2. Reference voice: an *other* bonafide utterance of the same speaker in the
+  2. Reference voice: an other bonafide recording of the same speaker in the
      same split (so the clone never sees its target audio), from 3 s (F5-TTS
      clones a voice poorly from less) to 12 s (F5-TTS clips longer references),
      with no pause longer than 1 s inside its speech (F5-TTS would read it as a
@@ -37,26 +37,26 @@ Pipeline, per bonafide utterance:
      is reported as a synthesis trace. Both written as mono 16-bit FLAC at 16 kHz.
   8. Quality and gap measurements: word error rate of the clone, speaker
      similarity (ECAPA) of clone vs bonafide next to the similarity of two real
-     utterances of the speaker, and clone - bonafide gaps. The background noise
+     recordings of the speaker, and clone - bonafide gaps. The background noise
      gap compares the edge silences of both files before trimming (bonafide
      silences vs F5-TTS pauses with the added noise); the other gaps are
      measured on the written files.
 
-Every pair goes through the same steps: an utterance that a step cannot handle
+Every pair goes through the same steps: a recording that a step cannot handle
 (no speech detected, no usable reference, too little silence for the noise) is
-skipped and listed with its reason in the run's skipped_utterances, never processed
+skipped and listed with its reason in the run's skipped_recordings, never processed
 differently (no fallback to another reference rule).
 
 Outputs:
-  outputs/mirror_pairs_v2/<split>/<utterance_id>_bonafide.flac
-  outputs/mirror_pairs_v2/<split>/<utterance_id>_clone.flac
+  outputs/mirror_pairs_v2/<split>/<recording_id>_bonafide.flac
+  outputs/mirror_pairs_v2/<split>/<recording_id>_clone.flac
   outputs/mirror_pairs_v2/manifest.csv  (one row per pair with its measurements and run_id)
   outputs/mirror_pairs_v2/runs.jsonl    (per run: a "started" line once the models are
                                          loaded, then a line with the final status and results;
                                          code, environment and every parameter in both; see run_log.py)
   outputs/mirror_pairs/ holds v1 (clone peak left below full scale), kept for traceability.
 
-Bonafide utterances per split (SAMPLES_PER_SPEAKER_BY_SPLIT): all of train
+Bonafide recordings per split (SAMPLES_PER_SPEAKER_BY_SPLIT): all of train
 (2580), 15 per speaker in dev (20 speakers, 300) and 5 per speaker in eval
 (67 speakers, 335). The sample is drawn with --seed from the full protocol, before
 removing the pairs already generated, so a resumed run finishes the same sample.
@@ -108,7 +108,7 @@ PROTOCOL_FILE_BY_SPLIT = {
     "dev": "ASVspoof2019.LA.cm.dev.trl.txt",
     "eval": "ASVspoof2019.LA.cm.eval.trl.txt",
 }
-# None keeps every bonafide utterance of the split
+# None keeps every bonafide recording of the split
 SAMPLES_PER_SPEAKER_BY_SPLIT = {"train": None, "dev": 15, "eval": 5}
 
 # F5-TTS splits a text longer than its reference allows into chunks generated in
@@ -130,14 +130,14 @@ MANIFEST_COLUMNS = [
     "run_id",
     "split",
     "speaker_id",
-    "utterance_id",
+    "recording_id",
     "source_path",
     "bonafide_path",
     "clone_path",
     "transcription",
     "clone_transcription",
     "word_error_rate",
-    "reference_utterance_id",
+    "reference_recording_id",
     "reference_rule",
     "reference_seconds",
     "reference_transcription",
@@ -166,10 +166,10 @@ MANIFEST_COLUMNS = [
 
 
 @dataclass
-class BonafideUtterance:
+class BonafideRecording:
     split: str
     speaker_id: str
-    utterance_id: str
+    recording_id: str
     audio_path: Path
     duration: float
 
@@ -184,27 +184,27 @@ class SpeechBounds:
         return (self.end_sample - self.start_sample) / OUTPUT_SAMPLE_RATE
 
 
-def load_bonafide_utterances(split: str) -> list[BonafideUtterance]:
+def load_bonafide_recordings(split: str) -> list[BonafideRecording]:
     protocol_path = ASVSPOOF_ROOT / "ASVspoof2019_LA_cm_protocols" / PROTOCOL_FILE_BY_SPLIT[split]
     audio_directory = ASVSPOOF_ROOT / f"ASVspoof2019_LA_{split}" / "flac"
     
-    bonafide_utterances = []
+    bonafide_recordings = []
     for protocol_line in protocol_path.read_text().splitlines():
-        speaker_id, utterance_id, _, _, label = protocol_line.split()
+        speaker_id, recording_id, _, _, label = protocol_line.split()
         if label != "bonafide":
             continue
         
-        audio_path = audio_directory / f"{utterance_id}.flac"
-        bonafide_utterances.append(
-            BonafideUtterance(
+        audio_path = audio_directory / f"{recording_id}.flac"
+        bonafide_recordings.append(
+            BonafideRecording(
                 split=split,
                 speaker_id=speaker_id,
-                utterance_id=utterance_id,
+                recording_id=recording_id,
                 audio_path=audio_path,
                 duration=sf.info(audio_path).duration,
             )
         )
-    return bonafide_utterances
+    return bonafide_recordings
 
 
 # Longest pause between two speech segments, same VAD settings as the speech bounds.
@@ -220,37 +220,37 @@ def longest_internal_pause_seconds(audio_path: Path, vad_model) -> float:
     return max(pauses, default=0.0)
 
 
-# Other utterance of the speaker that F5-TTS can use as a voice sample, drawn at random
+# Other recording of the speaker that F5-TTS can use as a voice sample, drawn at random
 # (seeded by the target, so the draw does not depend on the order of the run) or the longest;
 # None when the speaker has no usable one.
 def choose_reference(
-    target: BonafideUtterance,
-    utterances_by_speaker: dict[str, list[BonafideUtterance]],
+    target: BonafideRecording,
+    recordings_by_speaker: dict[str, list[BonafideRecording]],
     vad_model,
     longest_pause_cache: dict[str, float],
     reference_rule: str,
     seed: int,
-) -> BonafideUtterance | None:
+) -> BonafideRecording | None:
     candidates = sorted(
         (
-            utterance
-            for utterance in utterances_by_speaker[target.speaker_id]
-            if utterance.utterance_id != target.utterance_id
-            and MINIMUM_REFERENCE_SECONDS <= utterance.duration <= MAXIMUM_REFERENCE_SECONDS
+            recording
+            for recording in recordings_by_speaker[target.speaker_id]
+            if recording.recording_id != target.recording_id
+            and MINIMUM_REFERENCE_SECONDS <= recording.duration <= MAXIMUM_REFERENCE_SECONDS
         ),
-        key=lambda utterance: utterance.utterance_id,
+        key=lambda recording: recording.recording_id,
     )
     if reference_rule == "longest":
-        candidates.sort(key=lambda utterance: utterance.duration, reverse=True)
+        candidates.sort(key=lambda recording: recording.duration, reverse=True)
     else:
         # The first usable candidate of a random order is a uniform draw among the usable ones
-        random.Random(f"{seed}:{target.utterance_id}").shuffle(candidates)
+        random.Random(f"{seed}:{target.recording_id}").shuffle(candidates)
     for candidate in candidates:
-        if candidate.utterance_id not in longest_pause_cache:
-            longest_pause_cache[candidate.utterance_id] = longest_internal_pause_seconds(
+        if candidate.recording_id not in longest_pause_cache:
+            longest_pause_cache[candidate.recording_id] = longest_internal_pause_seconds(
                 candidate.audio_path, vad_model
             )
-        if longest_pause_cache[candidate.utterance_id] <= MAXIMUM_REFERENCE_PAUSE_SECONDS:
+        if longest_pause_cache[candidate.recording_id] <= MAXIMUM_REFERENCE_PAUSE_SECONDS:
             return candidate
     return None
 
@@ -293,30 +293,30 @@ class Transcriber:
         return transcribed_text.strip()
 
 
-# Utterances of a split to generate, drawn from the full protocol so the sample
+# Recordings of a split to generate, drawn from the full protocol so the sample
 # does not depend on which pairs are already done.
-def select_utterances(
-    split: str, bonafide_utterances: list[BonafideUtterance], arguments: argparse.Namespace
-) -> list[BonafideUtterance]:
+def select_recordings(
+    split: str, bonafide_recordings: list[BonafideRecording], arguments: argparse.Namespace
+) -> list[BonafideRecording]:
     random_generator = random.Random(arguments.seed)
     samples_per_speaker = SAMPLES_PER_SPEAKER_BY_SPLIT[split]
     if samples_per_speaker is None:
-        selected_utterances = list(bonafide_utterances)
+        selected_recordings = list(bonafide_recordings)
     else:
-        utterances_by_speaker: dict[str, list[BonafideUtterance]] = {}
-        for utterance in bonafide_utterances:
-            utterances_by_speaker.setdefault(utterance.speaker_id, []).append(utterance)
-        selected_utterances = []
-        for speaker_id in sorted(utterances_by_speaker):
-            selected_utterances += random_generator.sample(
-                utterances_by_speaker[speaker_id], samples_per_speaker
+        recordings_by_speaker: dict[str, list[BonafideRecording]] = {}
+        for recording in bonafide_recordings:
+            recordings_by_speaker.setdefault(recording.speaker_id, []).append(recording)
+        selected_recordings = []
+        for speaker_id in sorted(recordings_by_speaker):
+            selected_recordings += random_generator.sample(
+                recordings_by_speaker[speaker_id], samples_per_speaker
             )
-        selected_utterances.sort(key=lambda utterance: bonafide_utterances.index(utterance))
+        selected_recordings.sort(key=lambda recording: bonafide_recordings.index(recording))
     if arguments.shuffle:
-        random_generator.shuffle(selected_utterances)
+        random_generator.shuffle(selected_recordings)
     if arguments.limit is not None:
-        selected_utterances = selected_utterances[: arguments.limit]
-    return selected_utterances
+        selected_recordings = selected_recordings[: arguments.limit]
+    return selected_recordings
 
 
 def normalize_words(text: str) -> list[str]:
@@ -422,7 +422,7 @@ def cosine_similarity(first_embedding: torch.Tensor, second_embedding: torch.Ten
 # F5-TTS clone at its natural rate, resampled to 16 kHz.
 def generate_clone(
     tts_model: F5TTS,
-    reference: BonafideUtterance,
+    reference: BonafideRecording,
     reference_transcription: str,
     target_transcription: str,
     arguments: argparse.Namespace,
@@ -443,17 +443,17 @@ def generate_clone(
     ).astype(np.float32)
 
 
-# Records why an utterance gets no pair, so the run log explains every missing pair.
-def skip_utterance(skipped_utterances: list[dict], split: str, target: BonafideUtterance, reason: str) -> None:
-    print(f"[{split}] {target.utterance_id}: {reason}, skipped")
-    skipped_utterances.append({"split": split, "utterance_id": target.utterance_id, "reason": reason})
+# Records why a recording gets no pair, so the run log explains every missing pair.
+def skip_recording(skipped_recordings: list[dict], split: str, target: BonafideRecording, reason: str) -> None:
+    print(f"[{split}] {target.recording_id}: {reason}, skipped")
+    skipped_recordings.append({"split": split, "recording_id": target.recording_id, "reason": reason})
 
 
-def load_completed_utterance_ids(manifest_path: Path) -> set[str]:
+def load_completed_recording_ids(manifest_path: Path) -> set[str]:
     if not manifest_path.exists():
         return set()
     with manifest_path.open(newline="") as manifest_file:
-        return {row["utterance_id"] for row in csv.DictReader(manifest_file)}
+        return {row["recording_id"] for row in csv.DictReader(manifest_file)}
 
 
 def mean_of(pairs: list[dict], column: str, absolute: bool = False) -> float | None:
@@ -472,7 +472,7 @@ def build_run_record(
     compute_device: str,
     transcriber: "Transcriber",
     generated_pairs: list[dict],
-    skipped_utterances: list[dict],
+    skipped_recordings: list[dict],
     elapsed_seconds: float,
 ) -> dict:
     tts_parameters = run_log.function_defaults(F5TTS.infer)
@@ -504,7 +504,7 @@ def build_run_record(
                 + ("shuffled with --seed, " if arguments.shuffle else "protocol order, ")
                 + "then --limit, then already generated pairs removed"
             ),
-            "generated_utterance_ids": "manifest.csv rows with this run_id",
+            "generated_recording_ids": "manifest.csv rows with this run_id",
         },
         "generation": {
             "whisper_backend": transcriber.backend,
@@ -513,11 +513,11 @@ def build_run_record(
             "reference_rule": arguments.reference_rule,
             "reference_rule_description": (
                 (
-                    "uniform draw, seeded by --seed and the target utterance id, among the "
+                    "uniform draw, seeded by --seed and the target recording id, among the "
                     if arguments.reference_rule == "random"
                     else "longest of the "
                 )
-                + "other bonafide utterances of the same speaker in the same split, "
+                + "other bonafide recordings of the same speaker in the same split, "
                 f"from {MINIMUM_REFERENCE_SECONDS} s to {MAXIMUM_REFERENCE_SECONDS} s, no pause longer than "
                 f"{MAXIMUM_REFERENCE_PAUSE_SECONDS} s between speech segments"
             ),
@@ -556,7 +556,7 @@ def build_run_record(
         "results": {
             "pairs_generated": len(generated_pairs),
             "pairs_by_split": pairs_by_split,
-            "skipped_utterances": skipped_utterances,
+            "skipped_recordings": skipped_recordings,
             "elapsed_seconds": round(elapsed_seconds, 1),
             "mean_word_error_rate": mean_of(generated_pairs, "word_error_rate"),
             "mean_clone_similarity": mean_of(generated_pairs, "clone_similarity"),
@@ -576,7 +576,7 @@ def main() -> None:
         "--splits", nargs="+", choices=list(PROTOCOL_FILE_BY_SPLIT), default=list(PROTOCOL_FILE_BY_SPLIT)
     )
     argument_parser.add_argument(
-        "--limit", type=int, help="keep only the first N selected utterances per split (for testing)"
+        "--limit", type=int, help="keep only the first N selected recordings per split (for testing)"
     )
     argument_parser.add_argument(
         "--shuffle", action="store_true", help="random order (fixed by --seed), to sample all speakers"
@@ -608,7 +608,7 @@ def main() -> None:
     #the manifest is a metadata catalog
     manifest_path = arguments.out_dir / "manifest.csv"
     arguments.out_dir.mkdir(parents=True, exist_ok=True)
-    completed_utterance_ids = load_completed_utterance_ids(manifest_path)
+    completed_recording_ids = load_completed_recording_ids(manifest_path)
     write_header = not manifest_path.exists()
 
     tts_model = F5TTS(model=TTS_MODEL, device=compute_device)
@@ -622,14 +622,14 @@ def main() -> None:
     reference_embedding_cache: dict[str, torch.Tensor] = {}
     longest_pause_cache: dict[str, float] = {}
     generated_pairs: list[dict] = []
-    skipped_utterances: list[dict] = []
+    skipped_recordings: list[dict] = []
     run_status = "interrupted"
 
     # Logged before generating, so a run killed without reaching the finally block still leaves a trace
     run_log.append_record(
         arguments.out_dir / "runs.jsonl",
         build_run_record(
-            run_id, "started", arguments, code, compute_device, transcriber, generated_pairs, skipped_utterances, 0.0
+            run_id, "started", arguments, code, compute_device, transcriber, generated_pairs, skipped_recordings, 0.0
         ),
     )
 
@@ -640,52 +640,52 @@ def main() -> None:
                 manifest_writer.writeheader()
 
             for split in arguments.splits:
-                bonafide_utterances = load_bonafide_utterances(split)
-                utterances_by_speaker: dict[str, list[BonafideUtterance]] = {}
-                for utterance in bonafide_utterances:
-                    utterances_by_speaker.setdefault(utterance.speaker_id, []).append(utterance)
+                bonafide_recordings = load_bonafide_recordings(split)
+                recordings_by_speaker: dict[str, list[BonafideRecording]] = {}
+                for recording in bonafide_recordings:
+                    recordings_by_speaker.setdefault(recording.speaker_id, []).append(recording)
                 print(
-                    f"[{split}] {len(bonafide_utterances)} bonafide utterances, "
-                    f"{len(utterances_by_speaker)} speakers"
+                    f"[{split}] {len(bonafide_recordings)} bonafide recordings, "
+                    f"{len(recordings_by_speaker)} speakers"
                 )
 
-                selected_utterances = select_utterances(split, bonafide_utterances, arguments)
-                pending_utterances = [
-                    utterance
-                    for utterance in selected_utterances
-                    if utterance.utterance_id not in completed_utterance_ids
+                selected_recordings = select_recordings(split, bonafide_recordings, arguments)
+                pending_recordings = [
+                    recording
+                    for recording in selected_recordings
+                    if recording.recording_id not in completed_recording_ids
                 ]
-                print(f"[{split}] {len(selected_utterances)} selected, {len(pending_utterances)} left to generate")
+                print(f"[{split}] {len(selected_recordings)} selected, {len(pending_recordings)} left to generate")
 
                 split_output_directory = arguments.out_dir / split
                 split_output_directory.mkdir(parents=True, exist_ok=True)
 
-                for pair_index, target in enumerate(pending_utterances, start=1):
+                for pair_index, target in enumerate(pending_recordings, start=1):
                     bonafide_audio, _ = sf.read(target.audio_path, dtype="float32")
                     bonafide_speech_bounds = detect_speech_bounds(bonafide_audio, vad_model)
                     if bonafide_speech_bounds is None:
-                        skip_utterance(skipped_utterances, split, target, "no speech detected in the bonafide")
+                        skip_recording(skipped_recordings, split, target, "no speech detected in the bonafide")
                         continue
 
                     reference = choose_reference(
-                        target, utterances_by_speaker, vad_model, longest_pause_cache,
+                        target, recordings_by_speaker, vad_model, longest_pause_cache,
                         arguments.reference_rule, arguments.seed,
                     )
                     if reference is None:
-                        skip_utterance(
-                            skipped_utterances, split, target,
+                        skip_recording(
+                            skipped_recordings, split, target,
                             f"no usable reference for speaker {target.speaker_id} ({arguments.reference_rule} rule)",
                         )
                         continue
-                    if reference.utterance_id not in reference_transcription_cache:
-                        reference_transcription_cache[reference.utterance_id] = transcriber.transcribe(reference.audio_path)
+                    if reference.recording_id not in reference_transcription_cache:
+                        reference_transcription_cache[reference.recording_id] = transcriber.transcribe(reference.audio_path)
                         reference_audio, _ = sf.read(reference.audio_path, dtype="float32")
                         reference_speech_bounds = detect_speech_bounds(reference_audio, vad_model)
                         assert reference_speech_bounds is not None
-                        reference_embedding_cache[reference.utterance_id] = speaker_embedding(
+                        reference_embedding_cache[reference.recording_id] = speaker_embedding(
                             speaker_model, trim_to_speech(reference_audio, reference_speech_bounds)
                         )
-                    reference_transcription = reference_transcription_cache[reference.utterance_id]
+                    reference_transcription = reference_transcription_cache[reference.recording_id]
                     target_transcription = transcriber.transcribe(target.audio_path)
 
                     # 1. Clone at F5-TTS's natural rate
@@ -696,7 +696,7 @@ def main() -> None:
                     generation_duration = time.perf_counter() - generation_start
                     clone_speech_bounds = detect_speech_bounds(clone_audio, vad_model)
                     if clone_speech_bounds is None:
-                        skip_utterance(skipped_utterances, split, target, "no speech detected in the clone")
+                        skip_recording(skipped_recordings, split, target, "no speech detected in the clone")
                         continue
 
                     # 2. Same speech loudness as the bonafide
@@ -710,7 +710,7 @@ def main() -> None:
                     noise_segments = background_noise_segments(bonafide_audio, bonafide_speech_bounds)
                     noise_source_seconds = sum(len(segment) for segment in noise_segments) / OUTPUT_SAMPLE_RATE
                     if noise_source_seconds < MINIMUM_NOISE_SECONDS:
-                        skip_utterance(skipped_utterances, split, target, "too little silence to sample its noise")
+                        skip_recording(skipped_recordings, split, target, "too little silence to sample its noise")
                         continue
                     background_noise = np.concatenate(noise_segments)
                     clone_audio = clone_audio + loop_background_noise(noise_segments, len(clone_audio))
@@ -727,8 +727,8 @@ def main() -> None:
                     trimmed_clone = trim_to_speech(clone_audio, clone_speech_bounds)
                     trimmed_clone = trimmed_clone / float(np.abs(trimmed_clone).max())
 
-                    bonafide_path = split_output_directory / f"{target.utterance_id}_bonafide.flac"
-                    clone_path = split_output_directory / f"{target.utterance_id}_clone.flac"
+                    bonafide_path = split_output_directory / f"{target.recording_id}_bonafide.flac"
+                    clone_path = split_output_directory / f"{target.recording_id}_clone.flac"
                     for output_path, output_audio in ((bonafide_path, trimmed_bonafide), (clone_path, trimmed_clone)):
                         sf.write(output_path, output_audio, OUTPUT_SAMPLE_RATE, subtype="PCM_16", format="FLAC")
 
@@ -739,7 +739,7 @@ def main() -> None:
                     bonafide_embedding = speaker_embedding(speaker_model, written_bonafide)
                     clone_similarity = cosine_similarity(speaker_embedding(speaker_model, written_clone), bonafide_embedding)
                     bonafide_reference_similarity = cosine_similarity(
-                        reference_embedding_cache[reference.utterance_id], bonafide_embedding
+                        reference_embedding_cache[reference.recording_id], bonafide_embedding
                     )
                     padding = int(SPEECH_PADDING_SECONDS * OUTPUT_SAMPLE_RATE)
                     bonafide_speech_rms_db = to_decibels(root_mean_square(written_bonafide[padding:-padding]))
@@ -755,14 +755,14 @@ def main() -> None:
                         "run_id": run_id,
                         "split": split,
                         "speaker_id": target.speaker_id,
-                        "utterance_id": target.utterance_id,
+                        "recording_id": target.recording_id,
                         "source_path": str(target.audio_path),
                         "bonafide_path": str(bonafide_path),
                         "clone_path": str(clone_path),
                         "transcription": target_transcription,
                         "clone_transcription": clone_transcription,
                         "word_error_rate": f"{clone_word_error_rate:.3f}",
-                        "reference_utterance_id": reference.utterance_id,
+                        "reference_recording_id": reference.recording_id,
                         "reference_rule": arguments.reference_rule,
                         "reference_seconds": f"{reference.duration:.3f}",
                         "reference_transcription": reference_transcription,
@@ -797,8 +797,8 @@ def main() -> None:
                     generated_pairs.append(manifest_row)
 
                     print(
-                        f"[{split} {pair_index}/{len(pending_utterances)}] {target.utterance_id} "
-                        f"(ref {reference.utterance_id}) generated in {generation_duration:.1f} s\n"
+                        f"[{split} {pair_index}/{len(pending_recordings)}] {target.recording_id} "
+                        f"(ref {reference.recording_id}) generated in {generation_duration:.1f} s\n"
                         f"    speech {bonafide_speech_bounds.duration_seconds:.2f} s vs "
                         f"{clone_speech_bounds.duration_seconds:.2f} s ({speech_duration_gap * 1000:+.0f} ms), "
                         f"speech RMS {clone_speech_rms_db - bonafide_speech_rms_db:+.2f} dB, "
@@ -818,7 +818,7 @@ def main() -> None:
         run_log.append_record(
             arguments.out_dir / "runs.jsonl",
             build_run_record(
-                run_id, run_status, arguments, code, compute_device, transcriber, generated_pairs, skipped_utterances,
+                run_id, run_status, arguments, code, compute_device, transcriber, generated_pairs, skipped_recordings,
                 time.perf_counter() - run_start,
             ),
         )

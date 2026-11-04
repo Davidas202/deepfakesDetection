@@ -4,7 +4,7 @@ of every pair and their mean.
 Quality filter (computed here so thresholds can change without regenerating):
   - word error rate of the clone transcription <= --max-wer
   - clone/bonafide speaker similarity >= the --similarity-percentile of the
-    similarity between two real utterances of the same speaker (bonafide vs reference)
+    similarity between two real recordings of the same speaker (bonafide vs reference)
 The similarity threshold is computed once, on the train pairs of the manifest,
 and applied to every split: a threshold per split would filter each split
 differently, and computing it on eval would tune the filter on test data.
@@ -115,13 +115,13 @@ def main() -> None:
 
     if arguments.per_pair:
         print(
-            f"{'utterance_id':14}"
+            f"{'recording_id':14}"
             + "".join(f"{label:>22}" for label in GAP_COLUMNS.values())
             + f"{'WER':>7}{'sim clone':>11}{'sim real':>10}{'accepted':>10}"
         )
         for pair in pairs:
             print(
-                f"{pair['utterance_id']:14}"
+                f"{pair['recording_id']:14}"
                 + "".join(
                     f"{float(pair[column]):>22.2f}" if pair.get(column, "") != "" else f"{'-':>22}"
                     for column in GAP_COLUMNS

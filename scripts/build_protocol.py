@@ -13,8 +13,8 @@ The home directory on ICE allows 250,000 files, and data/LA already holds about
 122,000, so the original audio is not linked again: --database_path stays data/LA/.
 This script only
   - links each mirror pair file of the split into data/LA/ASVspoof2019_LA_<split>/flac/,
-    as <utterance_id>_pair_bonafide.flac (label bonafide, attack "-") and
-    <utterance_id>_pair_clone.flac (label spoof, attack --clone-attack); the pair's
+    as <recording_id>_pair_bonafide.flac (label bonafide, attack "-") and
+    <recording_id>_pair_clone.flac (label spoof, attack --clone-attack); the pair's
     bonafide is the trimmed copy written with the clone, not the original, so the pair
     differs only by the synthesis;
   - writes the protocols under --out/protocols/: every original line of the split,
@@ -80,13 +80,13 @@ def pair_entries(manifest_path: Path, split: str, clone_attack: str, max_wer: fl
                 continue
             if max_wer is not None and float(row["word_error_rate"]) > max_wer:
                 continue
-            utterance_id, speaker_id = row["utterance_id"], row["speaker_id"]
+            recording_id, speaker_id = row["recording_id"], row["speaker_id"]
             entries.append((
-                f"{speaker_id} {utterance_id}_pair_bonafide - - bonafide",
+                f"{speaker_id} {recording_id}_pair_bonafide - - bonafide",
                 Path(row["bonafide_path"]).resolve(),
             ))
             entries.append((
-                f"{speaker_id} {utterance_id}_pair_clone - {clone_attack} spoof",
+                f"{speaker_id} {recording_id}_pair_clone - {clone_attack} spoof",
                 Path(row["clone_path"]).resolve(),
             ))
     return entries
