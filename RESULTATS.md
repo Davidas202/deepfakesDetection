@@ -52,3 +52,59 @@ python scripts/eval_eer.py --corpus mlitw --repo $S --weights $W
 python scripts/eval_eer.py --corpus mlitw --lang english --repo $S --weights $W
 for d in 1 2; do python scripts/eval_eer.py --corpus mlitw --lang english --duration $d --repo $S --weights $W; done
 ```
+
+---
+
+## Étape 2 : fine-tuning avec augmentation (témoin)
+ 
+### Entraînement
+ 
+Scripts : `scripts/train_aug.py`, `scripts/augment.py`, `slurm/train_aug.sh`.
+Deux modèles, mêmes réglages et même règle de sélection ; seule différence : `--no_augment` (aucune dégradation à l'entraînement).
+ 
+| Réglage | Valeur |
+|---|---|
+| Point de départ | `Best_LA_model_for_DF.pth` |
+| Données | ASVspoof 2019 LA train (25 380 extraits) |
+| Salle (RIR) | RIRS_NOISES `simulated_rirs`, 6 000 tirées au hasard (4 800 entraînement / 1 200 test), p = 0,3 |
+| Bruit | MUSAN `noise` + `music` (1 272 entraînement / 318 test), RSB 0 à 20 dB, p = 0,5 |
+| Codec | MP3 (32 à 128 kb/s) ou Opus (12 à 64 kb/s, encodeur interne de ffmpeg), p = 0,3 |
+| RawBoost | désactivé (`--algo 0`) |
+| Optimisation | Adam, lr 1e-6, lot 4 × accumulation 4 (lot effectif 16), bf16 |
+| Sélection | EER sur 5 000 extraits du dev 2019 LA, augmentés avec les bruits et RIR d'entraînement |
+| Durée | 22 min par époque (tranche MIG H100, 7,2 Go GPU) |
+| Arrêt | après 3 époques sans amélioration du dev augmenté |
+ 
+Les bruits et RIR de test (`runs/aug/bruits_test.txt`, `runs/aug/rir_test.txt`) n'ont jamais été vus à l'entraînement.
+ 
+| Modèle | Époques | Époque retenue | Dev propre | Dev augmenté |
+|---|---|---|---|---|
+| Avant fine-tuning | — | — | 0,00 % | 6,94 % |
+| Sans augmentation | 4 | 0 | 0,02 % | 4,84 % |
+| Avec augmentation | 10 | 8 | 0,00 % | 0,19 % |
+ 
+Sans augmentation, la perte d'entraînement part de 0,012 (contre 0,24 avec augmentation) : le modèle connaît déjà ces données propres, et le dev augmenté se dégrade après la première époque (4,84 → 6,7 à 7,8 %).
+Avec ~500 vraies voix dans les 5 000 extraits de dev, 0,19 % correspond à une ou deux erreurs : les écarts entre époques (0,19 à 0,64 %) ne sont pas significatifs.
+ 
+### Évaluation
+ 
+| Corpus | Étape 1 | Sans augmentation | Avec augmentation |
+|---|---|---|---|
+| ASVspoof 2019 LA eval | 0,15 / 99,99 | 0,47 / 99,85 | 0,40 / 99,97 |
+| In-the-Wild | 10,48 / 95,54 | 12,63 / 93,26 | **7,93 / 97,17** |
+| ML-ITW complet | 43,59 / 58,37 | 44,69 / 59,05 | 46,07 / 57,66 |
+| ML-ITW anglais | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 |
+ 
+### Durée d'écoute (ML-ITW anglais, `--crop center`)
+ 
+| Durée | Étape 1 | Sans augmentation | Avec augmentation |
+|---|---|---|---|
+| 1 s | 50,67 / 48,72 | 47,27 / 53,00 | 48,68 / 51,76 |
+| 2 s | 48,07 / 52,52 | 44,87 / 57,12 | 46,12 / 55,64 |
+| ~4 s | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 |
+ 
+### Lecture
+ 
+- **In-the-Wild** : le fine-tuning seul dégrade le modèle (10,48 → 12,63 %) ; avec augmentation, il passe à 7,93 %. L'écart entre les deux modèles fine-tunés (−4,7 points, 31 779 extraits) est attribuable à l'augmentation.
+- **ML-ITW** : les trois modèles restent proches du hasard (AUC 52 à 60), à toutes les durées. Les écarts de 1 à 3 points entre eux ne sont pas interprétables (1 598 extraits synthétiques en anglais). La robustesse aux conditions d'enregistrement ne suffit pas sur ce corpus.
+- **ASVspoof 2019** : la légère perte (0,15 → 0,40 à 0,47 %) vient du fine-tuning, pas de l'augmentation : elle apparaît aussi sans augmentation.

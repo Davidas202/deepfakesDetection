@@ -137,7 +137,8 @@ def parse_args():
     p.add_argument("--p_codec", type=float, default=0.3)
     p.add_argument("--snr_min", type=float, default=0.0)
     p.add_argument("--snr_max", type=float, default=20.0)
-    p.add_argument("--no_augment", action="store_true", help="entraînement sans notre augmentation")
+    p.add_argument("--no_augment", action="store_true",
+                   help="entraînement sans augmentation ; le dev augmenté reste calculé et sert à la sélection")
     p.add_argument("--algo", type=int, default=0,
                    help="RawBoost de Tak et al. (0 = désactivé, pour un témoin propre)")
     p.add_argument("--ssl_dir", default=str(SSL_DIR), help="dossier où model.py trouve xlsr2_300m.pt")
@@ -200,7 +201,7 @@ def main():
         json.dump(vars(args), f, indent=2)
 
     augment = None
-    if not args.no_augment:
+    if args.noise_dir or args.rir_dir:
         noise_tr = rir_tr = None
         if args.noise_dir:
             noise_tr, noise_te = noise_bank(args.noise_dir).split()
@@ -214,15 +215,15 @@ def main():
         n_rir = len(rir_tr) if rir_tr is not None else 0
         log(f"Augmentation : {n_noise} bruits, {n_rir} RIR, "
             f"ffmpeg {augment.ffmpeg} (Opus via {augment.opus_encoder})")
-    else:
-        log("Augmentation : désactivée")
+    if args.no_augment:
+        log("Augmentation de l'entraînement : désactivée (le dev augmenté reste calculé)")
 
     proto = Path(args.protocols_dir)
     lab_tr, ids_tr = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.train.trn.txt"), is_train=True)
     lab_dev, ids_dev = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.dev.trl.txt"))
     base = Path(args.database_path)
     train_set = AugmentedASVspoof(args, ids_tr, lab_tr, str(base / "ASVspoof2019_LA_train"),
-                                  args.algo, augment)
+                                  args.algo, None if args.no_augment else augment)
     dev_dir = str(base / "ASVspoof2019_LA_dev")
     dev_clean = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, None)
     dev_aug = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, augment, fixed_seed=10_000) \
