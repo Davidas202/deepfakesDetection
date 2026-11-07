@@ -12,3 +12,5 @@ outputs/
 *.m4a
 
 .DS_Store
+
+ice_backup/*
