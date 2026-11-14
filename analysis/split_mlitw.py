@@ -1,17 +1,17 @@
 """Keeps the diagnostic or final part of ML-ITW, from the saved speaker split.
 
-The split file (decoupage_mlitw_locuteurs.csv, written by build_manifest.py) lists each of the
-180 speakers and its part. The audio is not transformed: clips are only filtered on the
+The split file (splits/mlitw_speaker_split.csv, versioned copy of the decoupage_mlitw_locuteurs.csv
+written by build_manifest.py) lists each of the 180 speakers and its part. The audio is not transformed: clips are only filtered on the
 speaker column of the Hugging Face dataset. Expected counts: 17 050 diagnostic clips,
 7 479 final clips.
 
 Example:
-  python analysis/split_mlitw.py --split-file decoupage_mlitw_locuteurs.csv --part diagnostic
+  python analysis/split_mlitw.py --part diagnostic
   python analysis/split_mlitw.py --part finale --save-to outputs/mlitw_finale
 
 From Python:
-  from split_mlitw import load_mlitw_part
-  mlitw_diagnostic = load_mlitw_part("decoupage_mlitw_locuteurs.csv", "diagnostic")
+  from split_mlitw import DEFAULT_SPLIT_FILE, load_mlitw_part
+  mlitw_diagnostic = load_mlitw_part(DEFAULT_SPLIT_FILE, "diagnostic")
 """
 import argparse
 from pathlib import Path
@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-DEFAULT_SPLIT_FILE = REPOSITORY / "outputs" / "analyse_diagnostic" / "decoupage_mlitw_locuteurs.csv"
+DEFAULT_SPLIT_FILE = REPOSITORY / "splits" / "mlitw_speaker_split.csv"
 PARTS = ["diagnostic", "finale"]
 
 
@@ -39,7 +39,7 @@ def load_mlitw_part(split_file, part):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--split-file", default=str(DEFAULT_SPLIT_FILE), help="decoupage_mlitw_locuteurs.csv")
+    parser.add_argument("--split-file", default=str(DEFAULT_SPLIT_FILE), help="fichier de découpage (défaut : splits/mlitw_speaker_split.csv)")
     parser.add_argument("--part", required=True, choices=PARTS)
     parser.add_argument("--save-to", default=None,
                         help="dossier où sauvegarder la partie (datasets.save_to_disk) ; réutilisé s'il existe")
