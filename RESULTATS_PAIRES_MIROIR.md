@@ -30,33 +30,53 @@ Scripts `scripts/build_mirror_pairs.py`, `scripts/build_protocol.py`, `scripts/t
 
 | Corpus | Étape 1 | Témoin sans augmentation | Avec augmentation | Paires miroir |
 |---|---|---|---|---|
-| Paires miroir eval | À COMPLÉTER | — | — | À COMPLÉTER |
-| ASVspoof 2019 LA eval | 0,15 / 99,99 | 0,47 / 99,85 | 0,40 / 99,97 | À COMPLÉTER |
-| In-the-Wild | 10,48 / 95,54 | 12,63 / 93,26 | 7,93 / 97,17 | À COMPLÉTER |
-| ML-ITW complet | 43,59 / 58,37 | 44,69 / 59,05 | 46,07 / 57,66 | À COMPLÉTER |
-| ML-ITW anglais (6 931 / 1 598) | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 | **46,92 / 54,92** |
+| Paires miroir eval | À COMPLÉTER | — | — | 0,15 / 99,99 |
+| ASVspoof 2019 LA eval | 0,15 / 99,99 | 0,47 / 99,85 | 0,40 / 99,97 | 0,78 / 99,92 |
+| In-the-Wild | 10,48 / 95,54 | 12,63 / 93,26 | **7,93 / 97,17** | 9,85 / 96,48 |
+| ML-ITW complet | 43,59 / 58,37 | 44,69 / 59,05 | 46,07 / 57,66 | **41,92 / 60,48** |
+| ML-ITW anglais (6 931 / 1 598) | 43,30 / 58,40 | **42,10 / 59,67** | 43,98 / 59,83 | 44,44 / 57,33 |
 
-## Analyse des erreurs sur ML-ITW
+Job `eval_mirror` 23239 (`runs/mirror/epoch_0.pth`).
 
-Scores par extrait avec plateforme, langue, locuteur et durée (`eval_eer.py --out`), puis `scripts/analyze_errors.py`. Lancement `sbatch slurm/analyze_mlitw.sh runs/mirror/epoch_N.pth mirror english`. Tableaux complets dans `analyses/mirror_mlitw_english/analyse.md`.
+### Durée d'écoute (ML-ITW anglais, `--crop center`)
 
-**À COMPLÉTER** après l'analyse.
+| Durée | Étape 1 | Témoin sans augmentation | Avec augmentation | Paires miroir |
+|---|---|---|---|---|
+| 1 s | 50,67 / 48,72 | 47,27 / 53,00 | 48,68 / 51,76 | 47,74 / 52,19 |
+| 2 s | 48,07 / 52,52 | 44,87 / 57,12 | 46,12 / 55,64 | 46,92 / 54,92 |
+| ~4 s | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 | 44,44 / 57,33 |
 
-- Type d'erreur qui augmente par rapport au départ (fausses alarmes sur les vraies voix ou faux négatifs).
-- Plateformes où l'EER global et l'EER par plateforme s'écartent (décalage des scores).
-- YouTube d'ML-ITW contre In-the-Wild.
-- Écoute des 30 pires erreurs dans chaque sens.
+## Analyse des erreurs sur ML-ITW anglais
+
+Scores par extrait avec plateforme, langue, locuteur et durée (`eval_eer.py --out`), puis `scripts/analyze_errors.py` (job `analyze_mlitw` 23245). Tableaux complets dans `analyses/mirror_mlitw_english/analyse.md`. FA = vraies voix jugées fausses, FN = faux jugés vrais, au seuil EER global de chaque modèle. « EER intra » = EER calculé à l'intérieur de la plateforme seulement.
+
+| Plateforme | Authentiques | Synthétiques | Départ EER intra | Départ FA / FN | Paires EER intra | Paires FA / FN |
+|---|---|---|---|---|---|---|
+| YouTube | 4 202 | 222 | 40,1 | 32,8 / 45,0 | 41,3 | 36,1 / 45,9 |
+| X | 454 | 335 | 38,4 | 53,3 / 16,7 | 34,6 | 49,3 / 21,8 |
+| TikTok | 369 | 305 | 51,8 | 74,0 / 37,4 | 56,4 | 77,5 / 35,1 |
+| Rednote | 54 | 243 | 49,9 | 51,9 / 48,1 | 42,7 | 59,3 / 33,7 |
+| Facebook | 687 | 195 | 59,4 | 69,3 / 49,2 | 62,8 | 65,1 / 60,0 |
+| Bilibili | 1 165 | 298 | 61,1 | 51,8 / 70,1 | 65,5 | 49,4 / 76,8 |
+
+**Locuteurs ayant des extraits des deux classes** (31 sur 61). EER sur leurs extraits de 47,57 % au départ et 50,31 % avec les paires.
+
+**Écoute des pires erreurs.** À COMPLÉTER (`analyses/mirror_mlitw_english/*_pires_*.csv`).
 
 ## Lecture
 
-- **ML-ITW anglais.** Les paires dégradent le modèle d'environ 3,6 points par rapport au départ et 4,8 points par rapport au témoin. Avec 1 598 extraits synthétiques, l'écart est modeste, et les réglages diffèrent du témoin (voir plus haut).
-- **Hypothèse.** Les paires apprennent à séparer les vraies voix de studio d'ASVspoof de leurs clones, avec les mêmes 20 locuteurs. Le modèle resserrerait ainsi sa définition du « vrai », et les vraies voix d'ML-ITW seraient plus souvent jugées fausses. L'analyse des erreurs doit le confirmer (hausse des fausses alarmes) ou l'infirmer.
+- **Le modèle ne détecte presque pas la synthèse sur ML-ITW.** À l'intérieur d'une même plateforme, l'EER est proche du hasard ou le dépasse (Bilibili, Facebook, TikTok au-dessus de 50 %, donc les faux y reçoivent des scores plus « authentiques » que les vrais). Pour un même locuteur, il est d'environ 50 %.
+- **L'EER global est en partie un effet de composition.** YouTube réunit 61 % des vraies voix mais 14 % des faux, et ses extraits reçoivent des scores plus authentiques que ceux des autres plateformes (au départ, 32,8 % de fausses alarmes, contre 52 à 74 % ailleurs). Le modèle reconnaît en partie la plateforme plutôt que la synthèse. L'EER par plateforme est donc à rapporter à côté de l'EER global.
+- **Ce n'est pas la plateforme qui fait échouer le modèle.** Sur YouTube, l'EER est d'environ 40 % dans ML-ITW, contre environ 10 % sur In-the-Wild, qui vient aussi de YouTube. Ça désigne plutôt les faux eux-mêmes (générateurs plus récents), avec la réserve que les deux corpus diffèrent aussi par les locuteurs et l'époque de collecte. C'est cohérent avec l'absence d'effet de l'augmentation et des paires, qui ne montrent pas au modèle les traces des générateurs récents.
+- **Effet des paires.** ML-ITW complet passe à 41,92 % (−1,7 point par rapport à l'étape 1, −2,8 par rapport au témoin), mais ML-ITW anglais recule (44,44 % contre 42,10 % pour le témoin). Vu l'analyse ci-dessus, ces écarts reflètent surtout des déplacements de scores entre plateformes et ne sont pas interprétables comme un gain de détection. Sur In-the-Wild, les paires font 9,85 % contre 12,63 % pour le témoin (−2,8 points sur 31 779 extraits), un gain plus solide, mais une partie peut venir de RawBoost, activé ici et pas chez le témoin.
+- **ASVspoof 2019.** Légère perte (0,15 → 0,78 %), comme pour les autres fine-tunings.
+- **Hypothèse non confirmée.** On s'attendait à ce que les paires resserrent la définition du « vrai » et augmentent les fausses alarmes. Par plateforme, les fausses alarmes varient dans les deux sens.
 
 ## Reproduire
 
 ```bash
 sbatch slurm/train_mirror.sh --corpus data/LA_mirror --out runs/mirror --num-epochs 5 --accumulation 3 --adam-8bit --bf16
 sbatch slurm/select_mirror.sh runs/mirror
-sbatch slurm/eval_mirror.sh runs/mirror/epoch_N.pth mirror
-sbatch slurm/analyze_mlitw.sh runs/mirror/epoch_N.pth mirror english
+sbatch slurm/eval_mirror.sh runs/mirror/epoch_0.pth mirror
+sbatch slurm/analyze_mlitw.sh runs/mirror/epoch_0.pth mirror english
 ```
