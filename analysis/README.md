@@ -9,17 +9,39 @@ et le score (`out[:, 1]`, élevé = authentique) sont importés de `scripts/eval
 
 ## Seulement séparer ML-ITW (diagnostic / finale)
 
-Pas besoin du modèle : `datasets` et `pandas` suffisent. Le découpage par locuteur est versionné
-dans [`splits/mlitw_speaker_split.csv`](../splits/mlitw_speaker_split.csv) (110 locuteurs en
+Pas besoin du modèle ni de l'environnement fairseq : `datasets` et `pandas` suffisent, et le `.venv`
+du projet les a déjà (`uv sync`). Le découpage par locuteur est versionné dans
+[`splits/mlitw_speaker_split.csv`](../splits/mlitw_speaker_split.csv) (110 locuteurs en
 diagnostic, 70 en finale, graine 7030).
 
 ```bash
-python analysis/split_mlitw.py --part diagnostic --save-to outputs/mlitw_diagnostic
-python analysis/split_mlitw.py --part finale --save-to outputs/mlitw_finale
+uv sync    # ou, dans un autre environnement : pip install pandas datasets
+.venv/bin/python analysis/split_mlitw.py --part diagnostic --save-to outputs/mlitw_diagnostic
+.venv/bin/python analysis/split_mlitw.py --part finale --save-to outputs/mlitw_finale
 ```
 
+Au premier lancement, ML-ITW (`nccm2p2/ML-ITW`, 3,3 Go) est téléchargé dans le cache Hugging Face.
+Chaque partie est ensuite sauvegardée en fichiers `.arrow` d'environ 500 Mo (5 pour diagnostic, 2,1 Go ;
+2 pour finale, 1 Go). Si le dossier existe déjà, il est relu et jamais écrasé.
+
 Effectifs attendus : 17 050 extraits en diagnostic (13 287 vrais, 3 763 faux), 7 479 en finale
-(4 881 vrais, 2 598 faux). Puis, dans le code : `datasets.load_from_disk("outputs/mlitw_diagnostic")`.
+(4 881 vrais, 2 598 faux). Un autre nombre affiche un avertissement (version d'ML-ITW différente).
+
+Puis, dans le code :
+
+```python
+from datasets import load_from_disk
+mlitw_diagnostic = load_from_disk("outputs/mlitw_diagnostic")
+```
+
+Sans `--save-to`, une partie peut aussi être filtrée directement, à chaque exécution :
+
+```python
+import sys
+sys.path.insert(0, "analysis")
+from split_mlitw import DEFAULT_SPLIT_FILE, load_mlitw_part
+mlitw_diagnostic = load_mlitw_part(DEFAULT_SPLIT_FILE, "diagnostic")
+```
 
 **La partie finale est réservée au test final** : ni analyse, ni choix de modèle ou de seuil dessus.
 
