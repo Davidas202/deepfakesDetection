@@ -12,12 +12,13 @@ et le score (`out[:, 1]`, élevé = authentique) sont importés de `scripts/eval
 Pas besoin du modèle ni de l'environnement fairseq : `datasets` et `pandas` suffisent, et le `.venv`
 du projet les a déjà (`uv sync`). Le découpage par locuteur est versionné dans
 [`splits/mlitw_speaker_split.csv`](../splits/mlitw_speaker_split.csv) (110 locuteurs en
-diagnostic, 70 en finale, graine 7030).
+diagnostic, 70 en finale, graine 7030). Colonnes : `speaker`, `majority_language`, `clip_count`,
+`bona_fide_count`, `spoof_count`, `part` (`diagnostic` ou `final`).
 
 ```bash
 uv sync    # ou, dans un autre environnement : pip install pandas datasets
 .venv/bin/python analysis/split_mlitw.py --part diagnostic --save-to outputs/mlitw_diagnostic
-.venv/bin/python analysis/split_mlitw.py --part finale --save-to outputs/mlitw_finale
+.venv/bin/python analysis/split_mlitw.py --part final --save-to outputs/mlitw_final
 ```
 
 Au premier lancement, ML-ITW (`nccm2p2/ML-ITW`, 3,3 Go) est téléchargé dans le cache Hugging Face.
@@ -141,8 +142,8 @@ Sur Mac, garder `--workers 0` (défaut) : avec des processus de chargement, le d
 Sur un GPU CUDA, `--workers 4` est préférable.
 
 Le découpage d'ML-ITW est écrit une seule fois dans `outputs/analyse_diagnostic/decoupage_mlitw_locuteurs.csv`,
-puis réutilisé. Pour repartir du découpage versionné, copier `splits/mlitw_speaker_split.csv` à cet endroit
-avant `build_manifest.py`.
+puis réutilisé. `splits/mlitw_speaker_split.csv` contient le même découpage avec des noms de colonnes en
+anglais : `build_manifest.py` ne le lit pas, et il ne faut pas le copier tel quel à la place de son fichier.
 
 ## Sorties
 
