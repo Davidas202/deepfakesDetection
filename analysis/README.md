@@ -17,13 +17,16 @@ diagnostic, 70 en finale, graine 7030). Colonnes : `speaker`, `majority_language
 
 ```bash
 uv sync    # ou, dans un autre environnement : pip install pandas datasets
-.venv/bin/python analysis/split_mlitw.py --part diagnostic --save-to outputs/mlitw_diagnostic
-.venv/bin/python analysis/split_mlitw.py --part final --save-to outputs/mlitw_final
+.venv/bin/python analysis/split_mlitw.py --save-to outputs/mlitw
 ```
+
+Les deux parties sont écrites dans `outputs/mlitw/diagnostic/` et `outputs/mlitw/final/`. Pour une seule
+partie : `--part diagnostic` ou `--part final`, et `--save-to` est alors le dossier de cette partie
+(ex. `--part final --save-to outputs/mlitw_final`). `--limit 5` fait un essai sans rien sauvegarder.
 
 Au premier lancement, ML-ITW (`nccm2p2/ML-ITW`, 3,3 Go) est téléchargé dans le cache Hugging Face.
 Chaque partie est ensuite sauvegardée en fichiers `.arrow` d'environ 500 Mo (5 pour diagnostic, 2,1 Go ;
-2 pour finale, 1 Go). Si le dossier existe déjà, il est relu et jamais écrasé.
+2 pour finale, 1 Go). Une partie déjà sauvegardée est relue et jamais écrasée.
 
 Effectifs attendus : 17 050 extraits en diagnostic (13 287 vrais, 3 763 faux), 7 479 en finale
 (4 881 vrais, 2 598 faux). Un autre nombre affiche un avertissement (version d'ML-ITW différente).
@@ -32,7 +35,7 @@ Puis, dans le code :
 
 ```python
 from datasets import load_from_disk
-mlitw_diagnostic = load_from_disk("outputs/mlitw_diagnostic")
+mlitw_diagnostic = load_from_disk("outputs/mlitw/diagnostic")
 ```
 
 Sans `--save-to`, une partie peut aussi être filtrée directement, à chaque exécution :
