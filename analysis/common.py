@@ -5,6 +5,9 @@ imported unchanged from scripts/eval_eer.py:
   - 16 kHz mono, first 64 600 samples (~4 s), repeated if shorter (eval_eer.pad);
   - score = out[:, 1], higher = more bona fide; label 1 = bona fide, 0 = spoof.
 """
+from __future__ import annotations
+
+import argparse
 import io
 import json
 import os
@@ -12,48 +15,65 @@ import random
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 import numpy as np
 import pandas as pd
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "scripts"))
+if TYPE_CHECKING:
+    import torch
+    from torch.utils.data import DataLoader
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 import eval_eer  # noqa: E402  (teammates' script, imported as is)
 
-SR = eval_eer.SR
-CUT = eval_eer.CUT
+
+SAMPLE_RATE: int = eval_eer.SR
+MODEL_INPUT_SAMPLES: int = eval_eer.CUT
 SEED = 7030
-DEFAULT_OUT = REPO / "outputs" / "analyse_diagnostic"
-DEFAULT_ASV = REPO / "data" / "LA"
-DEFAULT_SSL = DEFAULT_OUT / "external" / "SSL_Anti-spoofing"
-DEFAULT_WEIGHTS = DEFAULT_OUT / "poids" / "Best_LA_model_for_DF.pth"
-MLITW_PREFIX = "hf:nccm2p2/ML-ITW:eval:"
-MIN_PER_CLASS = 100  # below this, a cell is flagged as unreliable
+
+DEFAULT_OUTPUT_DIRECTORY = REPOSITORY_ROOT / "outputs" / "analyse_diagnostic"
+DEFAULT_ASVSPOOF_ROOT = REPOSITORY_ROOT / "data" / "LA"
+DEFAULT_SSL_REPOSITORY = DEFAULT_OUTPUT_DIRECTORY / "external" / "SSL_Anti-spoofing"
+DEFAULT_WEIGHTS = DEFAULT_OUTPUT_DIRECTORY / "poids" / "Best_LA_model_for_DF.pth"
+
+MLITW_PATH_PREFIX = "hf:nccm2p2/ML-ITW:eval:"
+MIN_CLIPS_PER_CLASS = 100  # below this, a cell is flagged as unreliable
+
 TRANSFORMER_LAYERS = [4, 8, 12, 16, 20, 24]
-REPRESENTATIONS = ["conv"] + [f"l{k}" for k in TRANSFORMER_LAYERS] + ["aasist"]
+REPRESENTATIONS = ["conv"] + [f"l{layer}" for layer in TRANSFORMER_LAYERS] + ["aasist"]
 
 
-# ---------------------------------------------------------------- arguments, seeds, folders
 
-def add_common_args(p, model=False):
-    p.add_argument("--out", default=str(DEFAULT_OUT), help="dossier de sorties (hors git)")
-    p.add_argument("--limit", type=int, default=None,
-                   help="essai rapide : N extraits par groupe, sorties dans <out>/essai_limitN")
-    p.add_argument("--seed", type=int, default=SEED)
-    if model:
-        p.add_argument("--ssl-repo", default=str(DEFAULT_SSL), help="dépôt SSL_Anti-spoofing")
-        p.add_argument("--weights", default=str(DEFAULT_WEIGHTS), help="Best_LA_model_for_DF.pth")
-        p.add_argument("--device", default=None, help="cuda, mps ou cpu (défaut : détection)")
-        p.add_argument("--batch", type=int, default=8)
+# ================================================================ arguments, seeds, folders
+
+
+# Adds the options shared by every script; with_model_options adds the model and loader options.
+def add_common_arguments(
+    parser: argparse.ArgumentParser, with_model_options: bool = False
+) -> argparse.ArgumentParser:
+    parser.add_argument("--out", default=str(DEFAULT_OUTPUT_DIRECTORY), help="dossier de sorties (hors git)")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="essai rapide : N extraits par groupe, sorties dans <out>/essai_limitN")
+    parser.add_argument("--seed", type=int, default=SEED)
+
+    if with_model_options:
+        parser.add_argument("--ssl-repo", default=str(DEFAULT_SSL_REPOSITORY), help="dépôt SSL_Anti-spoofing")
+        parser.add_argument("--weights", default=str(DEFAULT_WEIGHTS), help="Best_LA_model_for_DF.pth")
+        parser.add_argument("--device", default=None, help="cuda, mps ou cpu (défaut : détection)")
+        parser.add_argument("--batch", type=int, default=8)
         # On MPS (M2 Pro), loader workers compete with the GPU host thread: 21 clips/s with 0
         # workers against 9 with 2. Raise it on CUDA machines.
-        p.add_argument("--workers", type=int, default=0)
-    return p
+        parser.add_argument("--workers", type=int, default=0)
+
+    return parser
 
 
-def seed_everything(seed=SEED):
+def seed_everything(seed: int = SEED) -> None:
     random.seed(seed)
     np.random.seed(seed)
     try:
@@ -63,79 +83,100 @@ def seed_everything(seed=SEED):
         pass
 
 
-def base_dir(args):
-    """Root of the outputs; --limit runs go to a separate subfolder so real runs stay clean."""
-    d = Path(args.out)
-    if args.limit:
-        d = d / f"essai_limit{args.limit}"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+# Root of the outputs; --limit runs go to a separate subfolder so real runs stay clean.
+def output_root(arguments: argparse.Namespace) -> Path:
+    directory = Path(arguments.out)
+    if arguments.limit:
+        directory = directory / f"essai_limit{arguments.limit}"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
-def sub_dir(args, *parts):
-    d = base_dir(args).joinpath(*parts)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+def output_subdirectory(arguments: argparse.Namespace, *parts: str) -> Path:
+    directory = output_root(arguments).joinpath(*parts)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
-def cache_dir(args, *parts):
-    """Per-clip caches (scores, durations, embeddings) are shared by trial and real runs:
-    a clip gives the same result whatever the run, so a trial already fills the cache."""
-    d = Path(args.out).joinpath("cache", *parts)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+# Per-clip caches (scores, durations, embeddings) are shared by trial and real runs:
+# a clip gives the same result whatever the run, so a trial already fills the cache.
+def cache_directory(arguments: argparse.Namespace, *parts: str) -> Path:
+    directory = Path(arguments.out).joinpath("cache", *parts)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
-def read_parts(folder):
-    files = sorted(Path(folder).glob("part_*.parquet"))
-    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files else None
+# Concatenates every part_*.parquet of a cache folder (None if the folder holds no part yet).
+def read_cached_parts(folder: Path | str) -> pd.DataFrame | None:
+    part_files = sorted(Path(folder).glob("part_*.parquet"))
+    if not part_files:
+        return None
+    return pd.concat([pd.read_parquet(part_file) for part_file in part_files], ignore_index=True)
 
 
-def next_part(folder):
-    return Path(folder) / f"part_{len(list(Path(folder).glob('part_*.parquet'))):05d}.parquet"
+def next_part_path(folder: Path | str) -> Path:
+    existing_part_count = len(list(Path(folder).glob("part_*.parquet")))
+    return Path(folder) / f"part_{existing_part_count:05d}.parquet"
 
 
-def manifest_path(args):
-    return base_dir(args) / "manifest.parquet"
+def manifest_path(arguments: argparse.Namespace) -> Path:
+    return output_root(arguments) / "manifest.parquet"
 
 
-def split_path(args):
-    # The speaker split is shared by trial and real runs
-    return Path(args.out) / "decoupage_mlitw_locuteurs.csv"
+# The speaker split is shared by trial and real runs
+def speaker_split_path(arguments: argparse.Namespace) -> Path:
+    return Path(arguments.out) / "decoupage_mlitw_locuteurs.csv"
 
 
-def write_parquet(df, path):
-    tmp = Path(str(path) + ".tmp")
-    df.to_parquet(tmp, index=False)
-    os.replace(tmp, path)
+# Atomic write: a run interrupted mid-write never leaves a truncated file behind.
+def write_parquet(frame: pd.DataFrame, path: Path | str) -> None:
+    temporary_path = Path(str(path) + ".tmp")
+    frame.to_parquet(temporary_path, index=False)
+    os.replace(temporary_path, path)
 
 
-def write_csv(df, path, **kw):
-    tmp = Path(str(path) + ".tmp")
-    df.to_csv(tmp, **kw)
-    os.replace(tmp, path)
+def write_csv(frame: pd.DataFrame, path: Path | str, **to_csv_options: Any) -> None:
+    temporary_path = Path(str(path) + ".tmp")
+    frame.to_csv(temporary_path, **to_csv_options)
+    os.replace(temporary_path, path)
 
 
-def load_manifest(args):
-    p = manifest_path(args)
-    if not p.exists():
-        sys.exit(f"Manifeste absent : {p}. Lance d'abord analysis/build_manifest.py"
-                 + (f" --limit {args.limit}" if args.limit else ""))
-    return pd.read_parquet(p)
+def load_manifest(arguments: argparse.Namespace) -> pd.DataFrame:
+    path = manifest_path(arguments)
+    if not path.exists():
+        limit_option = f" --limit {arguments.limit}" if arguments.limit else ""
+        sys.exit(f"Manifeste absent : {path}. Lance d'abord analysis/build_manifest.py" + limit_option)
+    return pd.read_parquet(path)
 
 
-def write_summary_fragment(args, name, text):
-    """Each script writes its section of resume.md; make_summary.py assembles them."""
-    d = sub_dir(args, "resume")
-    (d / f"{name}.md").write_text(text.strip() + "\n", encoding="utf-8")
+# Each script writes its section of resume.md; make_summary.py assembles them.
+def write_summary_fragment(arguments: argparse.Namespace, name: str, text: str) -> None:
+    summary_directory = output_subdirectory(arguments, "resume")
+    (summary_directory / f"{name}.md").write_text(text.strip() + "\n", encoding="utf-8")
 
 
-# ---------------------------------------------------------------- device and model
+def save_json(content: Any, path: Path | str) -> None:
+    Path(path).write_text(json.dumps(content, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
-def detect_device(requested=None):
+
+class Timer:
+    def __init__(self) -> None:
+        self.start_time = time.time()
+
+    def __str__(self) -> str:
+        elapsed_seconds = time.time() - self.start_time
+        return f"{elapsed_seconds / 60:.1f} min" if elapsed_seconds > 90 else f"{elapsed_seconds:.1f} s"
+
+
+
+# ================================================================ device and model
+
+
+def detect_device(requested_device: str | None = None) -> str:
     import torch
-    if requested:
-        return requested
+
+    if requested_device:
+        return requested_device
     if torch.cuda.is_available():
         return "cuda"
     if torch.backends.mps.is_available():
@@ -143,204 +184,258 @@ def detect_device(requested=None):
     return "cpu"
 
 
-def load_model(args):
-    device = detect_device(args.device)
-    model = eval_eer.build_model(args.ssl_repo, args.weights, device)
+def load_model(arguments: argparse.Namespace) -> tuple[torch.nn.Module, str]:
+    device = detect_device(arguments.device)
+    model = eval_eer.build_model(arguments.ssl_repo, arguments.weights, device)
     return model, device
 
 
-# ---------------------------------------------------------------- audio
 
-_MLITW = None
-
-
-def mlitw_dataset():
-    """ML-ITW from the Hugging Face cache, audio not decoded (eval_eer.load_mlitw, unchanged)."""
-    global _MLITW
-    if _MLITW is None:
-        _MLITW = eval_eer.load_mlitw(None)
-    return _MLITW
+# ================================================================ audio
 
 
-def is_hf(path):
-    return str(path).startswith(MLITW_PREFIX)
+_MLITW_DATASET = None
 
 
-def hf_index(path):
-    return int(str(path)[len(MLITW_PREFIX):])
+# ML-ITW from the Hugging Face cache, audio not decoded (eval_eer.load_mlitw, unchanged).
+def mlitw_dataset() -> Any:
+    global _MLITW_DATASET
+    if _MLITW_DATASET is None:
+        _MLITW_DATASET = eval_eer.load_mlitw(None)
+    return _MLITW_DATASET
 
 
-def read_raw(path, target_sr=SR):
-    """Waveform before crop and pad, mono, resampled to target_sr (None = native rate).
+def is_huggingface_path(path: str | Path) -> bool:
+    return str(path).startswith(MLITW_PATH_PREFIX)
 
-    Same decoding as eval_eer: librosa.load for files (FileSet), soundfile + librosa.resample
-    for ML-ITW bytes (HFSet). Returns (x, sr_out, native_sr).
-    """
+
+def huggingface_index(path: str | Path) -> int:
+    return int(str(path)[len(MLITW_PATH_PREFIX):])
+
+
+# Waveform before crop and pad, mono, resampled to target_sample_rate (None = native rate).
+# Same decoding as eval_eer: librosa.load for files (FileSet), soundfile + librosa.resample
+# for ML-ITW bytes (HFSet). Returns (waveform, output sample rate, native sample rate).
+def read_waveform(
+    path: str | Path, target_sample_rate: int | None = SAMPLE_RATE
+) -> tuple[np.ndarray, int, int]:
     import librosa
-    import soundfile as sf
-    if is_hf(path):
-        a = mlitw_dataset()[hf_index(path)]["file"]
-        if a.get("bytes"):
-            x, sr = sf.read(io.BytesIO(a["bytes"]), dtype="float32", always_2d=False)
+    import soundfile
+
+    if is_huggingface_path(path):
+        audio_entry = mlitw_dataset()[huggingface_index(path)]["file"]
+        if audio_entry.get("bytes"):
+            waveform, sample_rate = soundfile.read(io.BytesIO(audio_entry["bytes"]), dtype="float32", always_2d=False)
         else:
-            x, sr = sf.read(a["path"], dtype="float32", always_2d=False)
-        if x.ndim > 1:
-            x = x.mean(axis=1)
-        native = sr
-        if target_sr and sr != target_sr:
-            x = librosa.resample(x, orig_sr=sr, target_sr=target_sr)
-            sr = target_sr
-        return x.astype(np.float32), sr, native
-    native = sf.info(path).samplerate
-    x, sr = librosa.load(path, sr=target_sr)
-    return x.astype(np.float32), sr, native
+            waveform, sample_rate = soundfile.read(audio_entry["path"], dtype="float32", always_2d=False)
+
+        if waveform.ndim > 1:
+            waveform = waveform.mean(axis=1)
+
+        native_sample_rate = sample_rate
+        if target_sample_rate and sample_rate != target_sample_rate:
+            waveform = librosa.resample(waveform, orig_sr=sample_rate, target_sr=target_sample_rate)
+            sample_rate = target_sample_rate
+        return waveform.astype(np.float32), sample_rate, native_sample_rate
+
+    native_sample_rate = soundfile.info(path).samplerate
+    waveform, sample_rate = librosa.load(path, sr=target_sample_rate)
+    return waveform.astype(np.float32), sample_rate, native_sample_rate
 
 
-def model_input(path):
-    """Fixed-length model input, exactly as eval_eer (no crop, eval_eer.pad)."""
-    x, _, _ = read_raw(path, SR)
-    return eval_eer.pad(x)
+# Fixed-length model input, exactly as eval_eer (no crop, eval_eer.pad).
+def model_input_waveform(path: str | Path) -> np.ndarray:
+    waveform, _, _ = read_waveform(path, SAMPLE_RATE)
+    return eval_eer.pad(waveform)
 
 
-class ManifestAudio:
-    """torch Dataset over manifest rows: (waveform 64 600, row position)."""
-
-    def __init__(self, paths):
+# torch Dataset over manifest rows: yields (waveform of 64 600 samples, row position).
+class ManifestAudioDataset:
+    def __init__(self, paths: Iterable[str]) -> None:
         self.paths = list(paths)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.paths)
 
-    def __getitem__(self, i):
+    def __getitem__(self, position: int) -> tuple[torch.Tensor, int]:
         import torch
-        return torch.tensor(model_input(self.paths[i]), dtype=torch.float32), i
+
+        return torch.tensor(model_input_waveform(self.paths[position]), dtype=torch.float32), position
 
 
-def make_loader(paths, batch, workers):
+def make_audio_loader(paths: Iterable[str], batch_size: int, worker_count: int) -> DataLoader:
     from torch.utils.data import DataLoader
+
     # fork-safe enough: the HF dataset is memory-mapped and reopened lazily in each worker
-    return DataLoader(ManifestAudio(paths), batch_size=batch, shuffle=False,
-                      num_workers=workers, persistent_workers=False)
+    return DataLoader(ManifestAudioDataset(paths), batch_size=batch_size, shuffle=False,
+                      num_workers=worker_count, persistent_workers=False)
 
 
-# ---------------------------------------------------------------- metrics
 
-def eer(labels, scores):
+# ================================================================ metrics
+
+
+def compute_eer(labels: Sequence[int] | np.ndarray | pd.Series, scores: Sequence[float] | np.ndarray | pd.Series) -> float:
     return eval_eer.compute_eer(np.asarray(labels), np.asarray(scores))
 
 
-def eer_threshold(labels, scores):
-    """EER and the threshold where FAR ~ FRR (same rule as eval_eer.compute_eer)."""
+# EER and the threshold where FAR ~ FRR (same rule as eval_eer.compute_eer).
+def compute_eer_and_threshold(labels: np.ndarray | pd.Series, scores: np.ndarray | pd.Series) -> tuple[float, float]:
     from sklearn.metrics import roc_curve
-    fpr, tpr, thr = roc_curve(labels, scores, pos_label=1)
-    fnr = 1 - tpr
-    i = np.nanargmin(np.abs(fnr - fpr))
-    return float((fpr[i] + fnr[i]) / 2), float(thr[i])
+
+    false_positive_rate, true_positive_rate, thresholds = roc_curve(labels, scores, pos_label=1)
+    false_negative_rate = 1 - true_positive_rate
+    crossing = np.nanargmin(np.abs(false_negative_rate - false_positive_rate))
+    equal_error_rate = (false_positive_rate[crossing] + false_negative_rate[crossing]) / 2
+    return float(equal_error_rate), float(thresholds[crossing])
 
 
-def auc(labels, scores):
+def compute_auc(labels: np.ndarray | pd.Series, scores: np.ndarray | pd.Series) -> float:
     from sklearn.metrics import roc_auc_score
+
     return float(roc_auc_score(labels, scores))
 
 
-def speaker_bootstrap(df, stat, n_boot=1000, seed=SEED, group="speaker"):
-    """95 % percentile interval of stat(df_resampled), resampling speakers with replacement.
+# Row positions of each speaker (or other group) of the frame, in sorted group order.
+def group_members(frame: pd.DataFrame, group_column: str = "speaker") -> list[np.ndarray]:
+    groups = frame[group_column].astype(str).to_numpy()
+    unique_groups, group_of_row = np.unique(groups, return_inverse=True)
+    return [np.flatnonzero(group_of_row == group) for group in range(len(unique_groups))]
 
-    Draws where a class is missing are skipped; the number of valid draws is returned.
-    """
-    rng = np.random.default_rng(seed)
-    groups = df[group].astype(str).to_numpy()
-    uniq, inv = np.unique(groups, return_inverse=True)
-    members = [np.flatnonzero(inv == g) for g in range(len(uniq))]
-    labels = df["label"].to_numpy()
-    vals = []
-    for _ in range(n_boot):
-        pick = rng.integers(0, len(uniq), len(uniq))
-        idx = np.concatenate([members[g] for g in pick])
-        if labels[idx].min() == labels[idx].max():
+
+# Draws as many groups as there are, with replacement, and returns the row positions of the draw.
+def resample_groups(members: list[np.ndarray], random_generator: np.random.Generator) -> np.ndarray:
+    drawn_groups = random_generator.integers(0, len(members), len(members))
+    return np.concatenate([members[group] for group in drawn_groups])
+
+
+# 95 % percentile interval of statistic(resampled frame), resampling speakers with replacement.
+# Draws where a class is missing are skipped; the number of valid draws is returned.
+def speaker_bootstrap(
+    frame: pd.DataFrame,
+    statistic: Callable[[pd.DataFrame], float],
+    bootstrap_draws: int = 1000,
+    seed: int = SEED,
+    group_column: str = "speaker",
+) -> tuple[float, float, int]:
+    random_generator = np.random.default_rng(seed)
+    members = group_members(frame, group_column)
+    labels = frame["label"].to_numpy()
+
+    values = []
+    for _ in range(bootstrap_draws):
+        drawn_rows = resample_groups(members, random_generator)
+        if labels[drawn_rows].min() == labels[drawn_rows].max():
             continue
-        vals.append(stat(df.iloc[idx]))
-    if not vals:
+        values.append(statistic(frame.iloc[drawn_rows]))
+
+    if not values:
         return np.nan, np.nan, 0
-    lo, hi = np.percentile(vals, [2.5, 97.5])
-    return float(lo), float(hi), len(vals)
+    lower_bound, upper_bound = np.percentile(values, [2.5, 97.5])
+    return float(lower_bound), float(upper_bound), len(values)
 
 
-def pct(v, digits=2):
-    return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{100 * v:.{digits}f}"
+def format_percent(value: float | None, digits: int = 2) -> str:
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return "—"
+    return f"{100 * value:.{digits}f}"
 
 
-# ---------------------------------------------------------------- subsampling (C1, A4)
+# "12.3 [10.1 ; 14.5]" from row[key] and its interval columns (default <key>_ic_bas, <key>_ic_haut).
+def format_with_interval(
+    row: pd.Series | dict, key: str, lower_key: str | None = None, upper_key: str | None = None
+) -> str:
+    if pd.isna(row.get(key)):
+        return "—"
+    lower_bound = row.get(lower_key or f"{key}_ic_bas")
+    upper_bound = row.get(upper_key or f"{key}_ic_haut")
+    interval = "" if pd.isna(lower_bound) else f" [{format_percent(lower_bound, 1)} ; {format_percent(upper_bound, 1)}]"
+    return format_percent(row[key], 1) + interval
 
-def stratified_subsample(df, max_per_class, seed, strata):
-    """At most max_per_class rows per label, spread evenly over the strata column."""
-    rng = np.random.default_rng(seed)
-    keep = []
-    for _, g in df.groupby("label"):
-        if len(g) <= max_per_class:
-            keep.append(g.index.to_numpy())
+
+
+# ================================================================ subsampling (C1, A4)
+
+
+# At most max_per_class rows per label, spread evenly over the strata column.
+def stratified_subsample(
+    frame: pd.DataFrame, max_per_class: int, seed: int, strata_column: str
+) -> pd.DataFrame:
+    random_generator = np.random.default_rng(seed)
+    kept_indices = []
+
+    for _, class_rows in frame.groupby("label"):
+        if len(class_rows) <= max_per_class:
+            kept_indices.append(class_rows.index.to_numpy())
             continue
-        groups = {k: rng.permutation(v.index.to_numpy()) for k, v in g.groupby(strata, dropna=False)}
-        # round-robin over strata until the quota is filled: small strata are kept whole
-        quota, chosen = max_per_class, []
-        sizes = {k: len(v) for k, v in groups.items()}
-        take = {k: 0 for k in groups}
-        while quota > 0:
-            open_ = [k for k in groups if take[k] < sizes[k]]
-            share = max(1, quota // len(open_))
-            for k in open_:
-                t = min(share, sizes[k] - take[k], quota)
-                take[k] += t
-                quota -= t
-                if quota == 0:
+
+        shuffled_indices_per_stratum = {
+            stratum: random_generator.permutation(stratum_rows.index.to_numpy())
+            for stratum, stratum_rows in class_rows.groupby(strata_column, dropna=False)
+        }
+        stratum_sizes = {stratum: len(indices) for stratum, indices in shuffled_indices_per_stratum.items()}
+        taken_per_stratum = {stratum: 0 for stratum in shuffled_indices_per_stratum}
+
+        # Round-robin over the strata until the quota is filled: small strata are kept whole
+        remaining_quota = max_per_class
+        while remaining_quota > 0:
+            open_strata = [stratum for stratum in shuffled_indices_per_stratum
+                           if taken_per_stratum[stratum] < stratum_sizes[stratum]]
+            share = max(1, remaining_quota // len(open_strata))
+            for stratum in open_strata:
+                taken_now = min(share, stratum_sizes[stratum] - taken_per_stratum[stratum], remaining_quota)
+                taken_per_stratum[stratum] += taken_now
+                remaining_quota -= taken_now
+                if remaining_quota == 0:
                     break
-        for k, v in groups.items():
-            chosen.append(v[:take[k]])
-        keep.append(np.concatenate(chosen))
-    return df.loc[np.sort(np.concatenate(keep))]
+
+        chosen_indices = [indices[:taken_per_stratum[stratum]]
+                          for stratum, indices in shuffled_indices_per_stratum.items()]
+        kept_indices.append(np.concatenate(chosen_indices))
+
+    return frame.loc[np.sort(np.concatenate(kept_indices))]
 
 
-def embedding_subset(man, max_per_class, seed):
-    """C1 subset: per corpus and class, ML-ITW (diagnostic only) by language, ASVspoof by attack."""
-    parts = []
-    for corpus, g in man.groupby("corpus"):
+# C1 subset: per corpus and class, ML-ITW (diagnostic only) by language, ASVspoof by attack.
+def embedding_subset(manifest: pd.DataFrame, max_per_class: int, seed: int) -> pd.DataFrame:
+    subsets = []
+    for corpus, corpus_rows in manifest.groupby("corpus"):
         if corpus == "mlitw":
-            g = g[g.partie == "diagnostic"]
-            strata = "language"
+            corpus_rows = corpus_rows[corpus_rows.partie == "diagnostic"]
+            strata_column = "language"
         elif corpus.startswith("asv19"):
-            strata = "attack"
+            strata_column = "attack"
         else:
-            strata = "speaker"
-        parts.append(stratified_subsample(g, max_per_class, seed, strata))
-    return pd.concat(parts).sort_values("uid").reset_index(drop=True)
+            strata_column = "speaker"
+        subsets.append(stratified_subsample(corpus_rows, max_per_class, seed, strata_column))
+    return pd.concat(subsets).sort_values("uid").reset_index(drop=True)
 
 
-class Timer:
-    def __init__(self):
-        self.t0 = time.time()
-
-    def __str__(self):
-        s = time.time() - self.t0
-        return f"{s / 60:.1f} min" if s > 90 else f"{s:.1f} s"
-
-
-def save_json(obj, path):
-    Path(path).write_text(json.dumps(obj, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+# Threshold at the EER of ASVspoof 2019 LA eval (clips scored by score.py).
+def asvspoof_eer_threshold(manifest: pd.DataFrame) -> float:
+    asvspoof_eval = manifest[(manifest.corpus == "asv19_eval")
+                             & manifest.get("score_utilise", False)
+                             & manifest.score.notna()]
+    _, threshold = compute_eer_and_threshold(asvspoof_eval.label, asvspoof_eval.score)
+    return threshold
 
 
-# ---------------------------------------------------------------- figures
 
-CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-OTHER = "#6f6e69"
-CLASS_COLOR = {1: CATEGORICAL[0], 0: CATEGORICAL[1]}
+# ================================================================ figures
+
+
+CATEGORICAL_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+OTHER_COLOR = "#6f6e69"
+CLASS_COLOR = {1: CATEGORICAL_COLORS[0], 0: CATEGORICAL_COLORS[1]}
 CLASS_NAME = {1: "vrai", 0: "faux"}
 
 
-def setup_mpl():
+def setup_matplotlib() -> ModuleType:
     import matplotlib
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    plt.rcParams.update({
+    import matplotlib.pyplot as pyplot
+
+    pyplot.rcParams.update({
         "figure.facecolor": "#fcfcfb", "axes.facecolor": "#fcfcfb", "savefig.facecolor": "#fcfcfb",
         "axes.edgecolor": "#b9b8b2", "axes.labelcolor": "#0b0b0b", "text.color": "#0b0b0b",
         "xtick.color": "#52514e", "ytick.color": "#52514e", "axes.grid": True,
@@ -348,21 +443,18 @@ def setup_mpl():
         "axes.spines.right": False, "font.size": 9, "axes.titlesize": 10, "legend.frameon": False,
         "lines.linewidth": 2, "savefig.dpi": 150, "savefig.bbox": "tight",
     })
-    return plt
+    return pyplot
 
 
-def category_colors(values, max_named=7):
-    """Fixed order (by frequency, then name); beyond max_named, values fold into 'autres'."""
-    counts = pd.Series(values).fillna("n/a").value_counts()
-    named = sorted(counts.index[:max_named], key=lambda v: (-counts[v], str(v)))
-    mapping = {v: CATEGORICAL[i] for i, v in enumerate(named)}
-    folded = pd.Series(values).fillna("n/a").map(lambda v: v if v in mapping else "autres")
-    if (folded == "autres").any():
-        mapping["autres"] = OTHER
-    return folded.to_numpy(), mapping
+# Fixed order (by frequency, then name); beyond max_named, values fold into 'autres'.
+# Returns the folded values and the {value: color} mapping.
+def category_colors(values: Iterable, max_named: int = 7) -> tuple[np.ndarray, dict[Any, str]]:
+    filled_values = pd.Series(values).fillna("n/a")
+    counts = filled_values.value_counts()
+    named_values = sorted(counts.index[:max_named], key=lambda value: (-counts[value], str(value)))
+    mapping = {value: CATEGORICAL_COLORS[position] for position, value in enumerate(named_values)}
 
-
-def asv_threshold(man):
-    """Threshold at the EER of ASVspoof 2019 LA eval (clips scored by score.py)."""
-    asv = man[(man.corpus == "asv19_eval") & man.get("score_utilise", False) & man.score.notna()]
-    return eer_threshold(asv.label, asv.score)[1]
+    folded_values = filled_values.map(lambda value: value if value in mapping else "autres")
+    if (folded_values == "autres").any():
+        mapping["autres"] = OTHER_COLOR
+    return folded_values.to_numpy(), mapping

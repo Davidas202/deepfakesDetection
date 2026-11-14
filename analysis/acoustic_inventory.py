@@ -19,8 +19,13 @@ Example:
   python analysis/acoustic_inventory.py --limit 50 --n-boot 50
   python analysis/acoustic_inventory.py --jobs 8
 """
+from __future__ import annotations
+
 import argparse
 from multiprocessing import get_context
+from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -28,194 +33,294 @@ from tqdm import tqdm
 
 import common
 
-FEATURES = ["duree_s", "part_silence", "silence_debut_s", "silence_fin_s", "rms_dbfs", "bp99_hz", "rsb_db"]
-N_FFT, WIN, HOP, SIL_DB = 512, 400, 160, 35.0
-N_BINS = N_FFT // 2 + 1
+
+ACOUSTIC_FEATURES = ["duree_s", "part_silence", "silence_debut_s", "silence_fin_s", "rms_dbfs", "bp99_hz", "rsb_db"]
+
+FFT_SIZE = 512
+WINDOW_LENGTH = 400  # 25 ms at 16 kHz
+HOP_LENGTH = 160  # 10 ms at 16 kHz
+SILENCE_THRESHOLD_DB = 35.0
+FREQUENCY_BIN_COUNT = FFT_SIZE // 2 + 1
+SPECTRUM_COLUMNS = [f"ltas_{frequency_bin}" for frequency_bin in range(FREQUENCY_BIN_COUNT)]
 
 
-def measure(item):
-    uid, path = item
+
+# ================================================================ measures per clip
+
+
+# Measures one clip; item = (uid, path). Returns the scalar measures and the normalised long-term spectrum.
+# Top-level function so that the multiprocessing pool can pickle it.
+def measure_clip(item: tuple[str, str]) -> tuple[dict[str, Any], np.ndarray]:
     import librosa
-    x, sr, _ = common.read_raw(path, common.SR)
-    if len(x) < WIN:
-        x = np.pad(x, (0, WIN - len(x)))
-    frames = librosa.util.frame(np.pad(x, (0, HOP)), frame_length=WIN, hop_length=HOP)
-    e_db = 10 * np.log10(np.mean(frames ** 2, axis=0) + 1e-12)
-    voiced = e_db >= e_db.max() - SIL_DB
-    first, last = np.argmax(voiced), len(voiced) - 1 - np.argmax(voiced[::-1])
-    spec = np.abs(librosa.stft(x, n_fft=N_FFT, hop_length=HOP, win_length=WIN)) ** 2
-    ltas = spec.mean(axis=1)
-    total = ltas.sum() + 1e-20
-    cum = np.cumsum(ltas) / total
-    freqs = np.linspace(0, sr / 2, N_BINS)
-    row = {
+
+    uid, path = item
+    waveform, sample_rate, _ = common.read_waveform(path, common.SAMPLE_RATE)
+    if len(waveform) < WINDOW_LENGTH:
+        waveform = np.pad(waveform, (0, WINDOW_LENGTH - len(waveform)))
+
+    # ---- frame energy and silence
+    frames = librosa.util.frame(np.pad(waveform, (0, HOP_LENGTH)), frame_length=WINDOW_LENGTH, hop_length=HOP_LENGTH)
+    frame_energy_db = 10 * np.log10(np.mean(frames ** 2, axis=0) + 1e-12)
+    is_voiced = frame_energy_db >= frame_energy_db.max() - SILENCE_THRESHOLD_DB
+    first_voiced_frame = np.argmax(is_voiced)
+    last_voiced_frame = len(is_voiced) - 1 - np.argmax(is_voiced[::-1])
+
+    # ---- long-term spectrum and bandwidth
+    power_spectrogram = np.abs(librosa.stft(waveform, n_fft=FFT_SIZE, hop_length=HOP_LENGTH,
+                                            win_length=WINDOW_LENGTH)) ** 2
+    long_term_spectrum = power_spectrogram.mean(axis=1)
+    total_power = long_term_spectrum.sum() + 1e-20
+    cumulative_power_share = np.cumsum(long_term_spectrum) / total_power
+    frequencies = np.linspace(0, sample_rate / 2, FREQUENCY_BIN_COUNT)
+
+    measures = {
         "uid": uid,
-        "duree_s": len(x) / sr,
-        "part_silence": float(1 - voiced.mean()),
-        "silence_debut_s": first * HOP / sr,
-        "silence_fin_s": (len(voiced) - 1 - last) * HOP / sr,
-        "rms_dbfs": float(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-12)),
-        "bp99_hz": float(freqs[np.searchsorted(cum, 0.99)]),
-        "rsb_db": float(np.percentile(e_db, 95) - np.percentile(e_db, 10)),
+        "duree_s": len(waveform) / sample_rate,
+        "part_silence": float(1 - is_voiced.mean()),
+        "silence_debut_s": first_voiced_frame * HOP_LENGTH / sample_rate,
+        "silence_fin_s": (len(is_voiced) - 1 - last_voiced_frame) * HOP_LENGTH / sample_rate,
+        "rms_dbfs": float(20 * np.log10(np.sqrt(np.mean(waveform ** 2)) + 1e-12)),
+        "bp99_hz": float(frequencies[np.searchsorted(cumulative_power_share, 0.99)]),
+        "rsb_db": float(np.percentile(frame_energy_db, 95) - np.percentile(frame_energy_db, 10)),
     }
-    return row, (ltas / total).astype(np.float32)
+    return measures, (long_term_spectrum / total_power).astype(np.float32)
 
 
-def select_clips(man, max_per_class, seed):
-    parts = []
-    for corpus, g in man.groupby("corpus"):
+# Every diagnostic ML-ITW clip; for the other corpora, at most max_per_class clips per class.
+def select_clips(manifest: pd.DataFrame, max_per_class: int, seed: int) -> pd.DataFrame:
+    selected = []
+    for corpus, corpus_rows in manifest.groupby("corpus"):
         if corpus == "mlitw":
-            parts.append(g[g.partie == "diagnostic"])
+            selected.append(corpus_rows[corpus_rows.partie == "diagnostic"])
         elif corpus in ("asv19_train", "asv19_eval"):
-            parts.append(common.stratified_subsample(g, max_per_class, seed, "attack"))
+            selected.append(common.stratified_subsample(corpus_rows, max_per_class, seed, "attack"))
         elif corpus == "itw":
-            parts.append(common.stratified_subsample(g, max_per_class, seed, "speaker"))
-    return pd.concat(parts)
+            selected.append(common.stratified_subsample(corpus_rows, max_per_class, seed, "speaker"))
+    return pd.concat(selected)
 
 
-def run_measures(clips, folder, jobs, save_every):
-    done = common.read_parts(folder)
-    done_uids = set() if done is None else set(done.uid)
-    todo = clips[~clips.uid.isin(done_uids)]
-    print(f"Mesures : {len(clips)} extraits, {len(todo)} à calculer")
-    if len(todo):
-        items = list(zip(todo.uid, todo.chemin))
-        buf = []
-
-        def flush():
-            rows = pd.DataFrame([r for r, _ in buf])
-            ltas = np.stack([l for _, l in buf])
-            rows = pd.concat([rows, pd.DataFrame(ltas, columns=[f"ltas_{i}" for i in range(N_BINS)])], axis=1)
-            common.write_parquet(rows, common.next_part(folder))
-
-        with get_context("spawn").Pool(jobs) as pool:
-            for res in tqdm(pool.imap(measure, items, chunksize=16), total=len(items), desc="Acoustique"):
-                buf.append(res)
-                if len(buf) >= save_every:
-                    flush()
-                    buf = []
-        if buf:
-            flush()
-        done = common.read_parts(folder)
-    return done.drop_duplicates("uid")
+def save_measures_part(buffer: list[tuple[dict[str, Any], np.ndarray]], cache_folder: Path) -> None:
+    scalar_measures = pd.DataFrame([measures for measures, _ in buffer])
+    spectra = np.stack([spectrum for _, spectrum in buffer])
+    part = pd.concat([scalar_measures, pd.DataFrame(spectra, columns=SPECTRUM_COLUMNS)], axis=1)
+    common.write_parquet(part, common.next_part_path(cache_folder))
 
 
-def feature_auc_table(ml, n_boot, seed, group=None):
+# Measures the clips not cached yet (process pool), then returns every cached measure.
+def run_measures(clips: pd.DataFrame, cache_folder: Path, job_count: int, save_every: int) -> pd.DataFrame:
+    cached_measures = common.read_cached_parts(cache_folder)
+    cached_uids = set() if cached_measures is None else set(cached_measures.uid)
+    clips_to_measure = clips[~clips.uid.isin(cached_uids)]
+    print(f"Mesures : {len(clips)} extraits, {len(clips_to_measure)} à calculer")
+
+    if len(clips_to_measure):
+        items = list(zip(clips_to_measure.uid, clips_to_measure.chemin))
+        buffer: list[tuple[dict[str, Any], np.ndarray]] = []
+
+        with get_context("spawn").Pool(job_count) as pool:
+            for result in tqdm(pool.imap(measure_clip, items, chunksize=16), total=len(items), desc="Acoustique"):
+                buffer.append(result)
+                if len(buffer) >= save_every:
+                    save_measures_part(buffer, cache_folder)
+                    buffer = []
+
+        if buffer:
+            save_measures_part(buffer, cache_folder)
+        cached_measures = common.read_cached_parts(cache_folder)
+
+    assert cached_measures is not None, "aucune mesure en cache"
+    return cached_measures.drop_duplicates("uid")
+
+
+
+# ================================================================ tables
+
+
+# Median [Q1 ; Q3] of each measure, per corpus and class.
+def quartiles_per_corpus_and_class(clip_measures: pd.DataFrame) -> pd.DataFrame:
     rows = []
-    groups = [("tout", ml)] if group is None else list(ml.groupby(group))
-    for key, g in groups:
-        real, fake = (g.label == 1).sum(), (g.label == 0).sum()
-        for f in FEATURES:
-            r = {"groupe": key, "mesure": f, "n_vrais": int(real), "n_faux": int(fake),
-                 "mediane_vrais": g[g.label == 1][f].median(), "mediane_faux": g[g.label == 0][f].median(),
-                 "non_fiable": bool(real < common.MIN_PER_CLASS or fake < common.MIN_PER_CLASS)}
-            if real and fake and g[f].nunique() > 1:
-                r["auc"] = common.auc(g.label, g[f])
-                if n_boot:
-                    r["auc_ic_bas"], r["auc_ic_haut"], _ = common.speaker_bootstrap(
-                        g, lambda d, f=f: common.auc(d.label, d[f]) if d[f].nunique() > 1 else 0.5, n_boot, seed)
-            rows.append(r)
+    for (corpus, label), group_rows in clip_measures.groupby(["corpus", "label"]):
+        row = {"corpus": corpus, "classe": common.CLASS_NAME[label], "n": len(group_rows)}
+        for feature in ACOUSTIC_FEATURES:
+            first_quartile, median, third_quartile = group_rows[feature].quantile([0.25, 0.5, 0.75])
+            row[f"{feature}_mediane"] = median
+            row[f"{feature}_q1"] = first_quartile
+            row[f"{feature}_q3"] = third_quartile
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
-def main():
-    p = common.add_common_args(argparse.ArgumentParser(description=__doc__,
-                               formatter_class=argparse.RawDescriptionHelpFormatter))
-    p.add_argument("--max-per-class", type=int, default=3000, help="hors ML-ITW, par corpus et par classe")
-    p.add_argument("--jobs", type=int, default=8)
-    p.add_argument("--n-boot", type=int, default=1000)
-    p.add_argument("--save-every", type=int, default=500)
-    a = p.parse_args()
-    common.seed_everything(a.seed)
-    plt = common.setup_mpl()
-    t = common.Timer()
-    out = common.sub_dir(a, "A4_acoustique")
+# AUC of each measure alone as a "bona fide" score, over all of ML-ITW or per value of group_column.
+def feature_auc_table(
+    mlitw_measures: pd.DataFrame, bootstrap_draws: int, seed: int, group_column: str | None = None
+) -> pd.DataFrame:
+    if group_column is None:
+        groups = [("tout", mlitw_measures)]
+    else:
+        groups = list(mlitw_measures.groupby(group_column))
 
-    man = common.load_manifest(a)
-    clips = select_clips(man, a.max_per_class, a.seed)
-    meas = run_measures(clips, common.cache_dir(a, "acoustique"), a.jobs, a.save_every)
-    ltas_cols = [f"ltas_{i}" for i in range(N_BINS)]
-    df = clips[["uid", "corpus", "label", "speaker", "language", "platform", "partie"]].merge(
-        meas.drop(columns="duree_s").merge(clips[["uid", "duree_s"]], on="uid"), on="uid")
-    common.write_parquet(df.drop(columns=ltas_cols), out / "acoustique_par_extrait.parquet")
-
-    # ---- table per corpus and class: median [Q1 ; Q3]
     rows = []
-    for (c, lab), g in df.groupby(["corpus", "label"]):
-        r = {"corpus": c, "classe": common.CLASS_NAME[lab], "n": len(g)}
-        for f in FEATURES:
-            q1, med, q3 = g[f].quantile([0.25, 0.5, 0.75])
-            r[f"{f}_mediane"], r[f"{f}_q1"], r[f"{f}_q3"] = med, q1, q3
-        rows.append(r)
-    per_class = pd.DataFrame(rows)
-    common.write_csv(per_class, out / "acoustique_par_corpus_classe.csv", index=False)
+    for group_name, group_rows in groups:
+        bona_fide_count = (group_rows.label == 1).sum()
+        spoof_count = (group_rows.label == 0).sum()
 
-    # ---- ML-ITW: does each measure alone separate real from fake?
-    ml = df[df.corpus == "mlitw"]
-    auc_all = feature_auc_table(ml, a.n_boot, a.seed)
-    common.write_csv(auc_all, out / "mlitw_auc_par_mesure.csv", index=False)
-    auc_plat = feature_auc_table(ml, 0, a.seed, group="platform")
-    common.write_csv(auc_plat, out / "mlitw_auc_par_mesure_et_plateforme.csv", index=False)
+        for feature in ACOUSTIC_FEATURES:
+            row = {
+                "groupe": group_name, "mesure": feature,
+                "n_vrais": int(bona_fide_count), "n_faux": int(spoof_count),
+                "mediane_vrais": group_rows[group_rows.label == 1][feature].median(),
+                "mediane_faux": group_rows[group_rows.label == 0][feature].median(),
+                "non_fiable": bool(bona_fide_count < common.MIN_CLIPS_PER_CLASS
+                                   or spoof_count < common.MIN_CLIPS_PER_CLASS),
+            }
 
-    # ---- figures: long-term spectrum, then distributions
-    corpora = sorted(df.corpus.unique())
-    freqs = np.linspace(0, common.SR / 2, N_BINS)
-    fig, axes = plt.subplots(1, len(corpora), figsize=(4 * len(corpora), 3.2), sharey=True, squeeze=False)
-    for ax, c in zip(axes[0], corpora):
-        for lab in [1, 0]:
-            g = df[(df.corpus == c) & (df.label == lab)]
-            if len(g):
-                ax.plot(freqs, 10 * np.log10(g[ltas_cols].mean().to_numpy() + 1e-20),
-                        color=common.CLASS_COLOR[lab], label=f"{common.CLASS_NAME[lab]} (n = {len(g)})")
-        ax.set_title(c)
-        ax.set_xlabel("fréquence (Hz)")
-        ax.legend()
+            if bona_fide_count and spoof_count and group_rows[feature].nunique() > 1:
+                row["auc"] = common.compute_auc(group_rows.label, group_rows[feature])
+                if bootstrap_draws:
+                    def feature_auc(frame: pd.DataFrame, feature: str = feature) -> float:
+                        if frame[feature].nunique() <= 1:
+                            return 0.5
+                        return common.compute_auc(frame.label, frame[feature])
+
+                    row["auc_ic_bas"], row["auc_ic_haut"], _ = common.speaker_bootstrap(
+                        group_rows, feature_auc, bootstrap_draws, seed)
+
+            rows.append(row)
+
+    return pd.DataFrame(rows)
+
+
+
+# ================================================================ figures
+
+
+def plot_long_term_spectrum(clip_spectra: pd.DataFrame, corpora: list[str], path: Path, pyplot: ModuleType) -> None:
+    frequencies = np.linspace(0, common.SAMPLE_RATE / 2, FREQUENCY_BIN_COUNT)
+    figure, axes = pyplot.subplots(1, len(corpora), figsize=(4 * len(corpora), 3.2), sharey=True, squeeze=False)
+
+    for axis, corpus in zip(axes[0], corpora):
+        for label in [1, 0]:
+            class_rows = clip_spectra[(clip_spectra.corpus == corpus) & (clip_spectra.label == label)]
+            if len(class_rows):
+                mean_spectrum_db = 10 * np.log10(class_rows[SPECTRUM_COLUMNS].mean().to_numpy() + 1e-20)
+                axis.plot(frequencies, mean_spectrum_db, color=common.CLASS_COLOR[label],
+                          label=f"{common.CLASS_NAME[label]} (n = {len(class_rows)})")
+        axis.set_title(corpus)
+        axis.set_xlabel("fréquence (Hz)")
+        axis.legend()
+
     axes[0][0].set_ylabel("puissance relative (dB)")
-    fig.savefig(out / "spectre_moyen_long_terme.png")
-    plt.close(fig)
+    figure.savefig(path)
+    pyplot.close(figure)
 
-    fig, axes = plt.subplots(2, 4, figsize=(14, 6))
-    groups = [(c, lab) for c in corpora for lab in [1, 0]]
-    for ax, f in zip(axes.ravel(), FEATURES):
-        data = [df[(df.corpus == c) & (df.label == lab)][f].dropna() for c, lab in groups]
-        bp = ax.boxplot(data, showfliers=False, patch_artist=True, widths=0.6,
-                        medianprops={"color": "#0b0b0b", "linewidth": 1.5})
-        for patch, (_, lab) in zip(bp["boxes"], groups):
-            patch.set_facecolor(common.CLASS_COLOR[lab])
-            patch.set_alpha(0.5)
-        ax.set_xticks(range(1, len(groups) + 1), [f"{c}\n{common.CLASS_NAME[lab]}" for c, lab in groups],
-                      rotation=60, fontsize=7)
-        ax.set_title(f)
+
+def plot_feature_distributions(clip_measures: pd.DataFrame, corpora: list[str], path: Path, pyplot: ModuleType) -> None:
+    figure, axes = pyplot.subplots(2, 4, figsize=(14, 6))
+    corpus_class_pairs = [(corpus, label) for corpus in corpora for label in [1, 0]]
+
+    for axis, feature in zip(axes.ravel(), ACOUSTIC_FEATURES):
+        values_per_box = [
+            clip_measures[(clip_measures.corpus == corpus) & (clip_measures.label == label)][feature].dropna()
+            for corpus, label in corpus_class_pairs
+        ]
+        boxplot = axis.boxplot(values_per_box, showfliers=False, patch_artist=True, widths=0.6,
+                               medianprops={"color": "#0b0b0b", "linewidth": 1.5})
+        for box, (_, label) in zip(boxplot["boxes"], corpus_class_pairs):
+            box.set_facecolor(common.CLASS_COLOR[label])
+            box.set_alpha(0.5)
+
+        tick_labels = [f"{corpus}\n{common.CLASS_NAME[label]}" for corpus, label in corpus_class_pairs]
+        axis.set_xticks(range(1, len(corpus_class_pairs) + 1), tick_labels, rotation=60, fontsize=7)
+        axis.set_title(feature)
+
     axes.ravel()[-1].axis("off")
-    fig.tight_layout()
-    fig.savefig(out / "mesures_par_corpus_classe.png")
-    plt.close(fig)
+    figure.tight_layout()
+    figure.savefig(path)
+    pyplot.close(figure)
 
-    lines = []
-    for _, r in auc_all.iterrows():
-        ci = "" if pd.isna(r.get("auc_ic_bas")) else f" [{common.pct(r.auc_ic_bas, 1)} ; {common.pct(r.auc_ic_haut, 1)}]"
-        lines.append(f"| {r.mesure} | {r.mediane_vrais:.3g} | {r.mediane_faux:.3g} | {common.pct(r.get('auc'), 1)}{ci} |")
-    nr, nf = (ml.label == 1).sum(), (ml.label == 0).sum()
-    common.write_summary_fragment(a, "04_acoustique", f"""
+
+
+# ================================================================ summary
+
+
+def write_summary(
+    arguments: argparse.Namespace, mlitw_measures: pd.DataFrame, overall_auc_table: pd.DataFrame
+) -> None:
+    table_lines = []
+    for _, row in overall_auc_table.iterrows():
+        auc_with_interval = common.format_with_interval(row, "auc")
+        table_lines.append(f"| {row.mesure} | {row.mediane_vrais:.3g} | {row.mediane_faux:.3g} | {auc_with_interval} |")
+
+    bona_fide_count = (mlitw_measures.label == 1).sum()
+    spoof_count = (mlitw_measures.label == 0).sum()
+
+    common.write_summary_fragment(arguments, "04_acoustique", f"""
 ## A4, inventaire acoustique (sans modèle)
 
 - Hypothèses visées : H1 (canal, bande passante, niveau), H5 (silences), biais de source entre vrais et faux d'ML-ITW.
-- ML-ITW diagnostic : {nr} vrais, {nf} faux. Autres corpus : au plus {a.max_per_class} extraits par classe.
-- Silence = trame de 25 ms plus de {SIL_DB:.0f} dB sous la trame la plus forte. RSB estimé = P95 − P10 de
+- ML-ITW diagnostic : {bona_fide_count} vrais, {spoof_count} faux. Autres corpus : au plus {arguments.max_per_class} extraits par classe.
+- Silence = trame de 25 ms plus de {SILENCE_THRESHOLD_DB:.0f} dB sous la trame la plus forte. RSB estimé = P95 − P10 de
   l'énergie par trame (pas de bruit de référence, c'est une mesure de dynamique).
 - ML-ITW est fourni à 16 kHz : bp99_hz ne peut pas dépasser 8 000 Hz.
-- AUC d'une mesure seule comme score « vrai » (50 % = aucune différence ; IC 95 % bootstrap locuteurs, {a.n_boot} tirages).
+- AUC d'une mesure seule comme score « vrai » (50 % = aucune différence ; IC 95 % bootstrap locuteurs, {arguments.n_boot} tirages).
 
 | Mesure | Médiane vrais | Médiane faux | AUC % [IC 95 %] |
 |---|---|---|---|
-{chr(10).join(lines)}
+{chr(10).join(table_lines)}
 
 - Détail par plateforme (sans IC) : `A4_acoustique/mlitw_auc_par_mesure_et_plateforme.csv` ; cases de moins de
-  {common.MIN_PER_CLASS} extraits par classe marquées `non_fiable`.
+  {common.MIN_CLIPS_PER_CLASS} extraits par classe marquées `non_fiable`.
 - Figures : `A4_acoustique/spectre_moyen_long_terme.png`, `A4_acoustique/mesures_par_corpus_classe.png`.
 """)
-    print(auc_all[["mesure", "mediane_vrais", "mediane_faux", "auc"]].to_string())
-    print("Écrit :", out, "|", t)
+
+
+
+# ================================================================ main
+
+
+def main() -> None:
+    parser = common.add_common_arguments(argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter))
+    parser.add_argument("--max-per-class", type=int, default=3000, help="hors ML-ITW, par corpus et par classe")
+    parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--n-boot", type=int, default=1000)
+    parser.add_argument("--save-every", type=int, default=500)
+    arguments = parser.parse_args()
+
+    common.seed_everything(arguments.seed)
+    pyplot = common.setup_matplotlib()
+    timer = common.Timer()
+    output_directory = common.output_subdirectory(arguments, "A4_acoustique")
+
+    # ---- measures per clip; the duration comes from the manifest (original clip)
+    manifest = common.load_manifest(arguments)
+    clips = select_clips(manifest, arguments.max_per_class, arguments.seed)
+    measures = run_measures(clips, common.cache_directory(arguments, "acoustique"), arguments.jobs, arguments.save_every)
+
+    clip_metadata = clips[["uid", "corpus", "label", "speaker", "language", "platform", "partie"]]
+    measures_with_duration = measures.drop(columns="duree_s").merge(clips[["uid", "duree_s"]], on="uid")
+    clip_measures = clip_metadata.merge(measures_with_duration, on="uid")
+    common.write_parquet(clip_measures.drop(columns=SPECTRUM_COLUMNS), output_directory / "acoustique_par_extrait.parquet")
+
+    # ---- table per corpus and class: median [Q1 ; Q3]
+    common.write_csv(quartiles_per_corpus_and_class(clip_measures),
+                     output_directory / "acoustique_par_corpus_classe.csv", index=False)
+
+    # ---- ML-ITW: does each measure alone separate real from fake?
+    mlitw_measures = clip_measures[clip_measures.corpus == "mlitw"]
+    overall_auc_table = feature_auc_table(mlitw_measures, arguments.n_boot, arguments.seed)
+    common.write_csv(overall_auc_table, output_directory / "mlitw_auc_par_mesure.csv", index=False)
+    platform_auc_table = feature_auc_table(mlitw_measures, 0, arguments.seed, group_column="platform")
+    common.write_csv(platform_auc_table, output_directory / "mlitw_auc_par_mesure_et_plateforme.csv", index=False)
+
+    # ---- figures: long-term spectrum, then distributions
+    corpora = sorted(clip_measures.corpus.unique())
+    plot_long_term_spectrum(clip_measures, corpora, output_directory / "spectre_moyen_long_terme.png", pyplot)
+    plot_feature_distributions(clip_measures, corpora, output_directory / "mesures_par_corpus_classe.png", pyplot)
+
+    write_summary(arguments, mlitw_measures, overall_auc_table)
+    print(overall_auc_table[["mesure", "mediane_vrais", "mediane_faux", "auc"]].to_string())
+    print("Écrit :", output_directory, "|", timer)
 
 
 if __name__ == "__main__":

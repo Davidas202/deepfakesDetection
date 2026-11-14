@@ -12,6 +12,8 @@ Example:
   python analysis/score.py --limit 50
   python analysis/score.py --asv-max-per-class 7355
 """
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
 
@@ -22,54 +24,80 @@ from tqdm import tqdm
 import common
 
 
-def main():
-    p = common.add_common_args(argparse.ArgumentParser(description=__doc__,
-                               formatter_class=argparse.RawDescriptionHelpFormatter), model=True)
-    p.add_argument("--corpora", default="asv19_eval,itw,mlitw")
-    p.add_argument("--asv-max-per-class", type=int, default=None,
-                   help="sous-échantillon d'ASVspoof eval par classe, stratifié par attaque")
-    p.add_argument("--save-every", type=int, default=400, help="extraits entre deux sauvegardes")
-    a = p.parse_args()
-    common.seed_everything(a.seed)
-    t = common.Timer()
 
-    man = common.load_manifest(a)
-    wanted = man[man.corpus.isin(a.corpora.split(","))]
-    wanted = wanted[(wanted.corpus != "mlitw") | (wanted.partie == "diagnostic")]
-    if a.asv_max_per_class:
-        asv = wanted[wanted.corpus == "asv19_eval"]
-        asv = common.stratified_subsample(asv, a.asv_max_per_class, a.seed, "attack")
-        wanted = pd.concat([wanted[wanted.corpus != "asv19_eval"], asv])
+# Clips the analyses use: the requested corpora, ML-ITW restricted to its diagnostic part,
+# ASVspoof eval optionally subsampled per class (stratified by attack).
+def select_clips_to_score(manifest: pd.DataFrame, arguments: argparse.Namespace) -> pd.DataFrame:
+    wanted_clips = manifest[manifest.corpus.isin(arguments.corpora.split(","))]
+    wanted_clips = wanted_clips[(wanted_clips.corpus != "mlitw") | (wanted_clips.partie == "diagnostic")]
 
-    folder = common.cache_dir(a, f"scores_{Path(a.weights).stem}")
-    done = common.read_parts(folder)
-    done_uids = set() if done is None else set(done.uid)
-    todo = wanted[~wanted.uid.isin(done_uids)]
-    print(f"À scorer : {len(wanted)} | déjà en cache : {len(wanted) - len(todo)} | restants : {len(todo)}")
+    if arguments.asv_max_per_class:
+        asvspoof_clips = wanted_clips[wanted_clips.corpus == "asv19_eval"]
+        asvspoof_clips = common.stratified_subsample(asvspoof_clips, arguments.asv_max_per_class,
+                                                     arguments.seed, "attack")
+        wanted_clips = pd.concat([wanted_clips[wanted_clips.corpus != "asv19_eval"], asvspoof_clips])
 
-    if len(todo):
-        model, device = common.load_model(a)
-        print("Appareil :", device)
-        loader = common.make_loader(todo.chemin.tolist(), a.batch, a.workers)
-        buf = []
-        with torch.no_grad():
-            for x, i in tqdm(loader, desc="Scores"):
-                s = model(x.to(device))[:, 1].float().cpu().numpy().ravel()
-                buf.append(pd.DataFrame({"uid": todo.uid.iloc[i.numpy()].to_numpy(), "score": s}))
-                if sum(len(b) for b in buf) >= a.save_every:
-                    common.write_parquet(pd.concat(buf), common.next_part(folder))
-                    buf = []
-        if buf:
-            common.write_parquet(pd.concat(buf), common.next_part(folder))
-        done = common.read_parts(folder)
+    return wanted_clips
 
-    scores = done.drop_duplicates("uid").set_index("uid").score
-    man["score"] = man.uid.map(scores)
-    man["score_utilise"] = man.uid.isin(wanted.uid)  # what the analyses below use
-    common.write_parquet(man, common.manifest_path(a))
-    n = man[man.score_utilise].groupby(["corpus", "label"]).size().unstack(fill_value=0)
-    print(n.to_string())
-    print("Manifeste mis à jour :", common.manifest_path(a), "|", t)
+
+# Scores the clips with the model and appends them to the cache folder, one part every save_every clips.
+def score_into_cache(clips_to_score: pd.DataFrame, cache_folder: Path, arguments: argparse.Namespace) -> None:
+    model, device = common.load_model(arguments)
+    print("Appareil :", device)
+    loader = common.make_audio_loader(clips_to_score.chemin.tolist(), arguments.batch, arguments.workers)
+
+    buffered_scores: list[pd.DataFrame] = []
+    with torch.no_grad():
+        for waveforms, row_positions in tqdm(loader, desc="Scores"):
+            batch_scores = model(waveforms.to(device))[:, 1].float().cpu().numpy().ravel()
+            batch_uids = clips_to_score.uid.iloc[row_positions.numpy()].to_numpy()
+            buffered_scores.append(pd.DataFrame({"uid": batch_uids, "score": batch_scores}))
+
+            if sum(len(scores) for scores in buffered_scores) >= arguments.save_every:
+                common.write_parquet(pd.concat(buffered_scores), common.next_part_path(cache_folder))
+                buffered_scores = []
+
+    if buffered_scores:
+        common.write_parquet(pd.concat(buffered_scores), common.next_part_path(cache_folder))
+
+
+def main() -> None:
+    parser = common.add_common_arguments(argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter), with_model_options=True)
+    parser.add_argument("--corpora", default="asv19_eval,itw,mlitw")
+    parser.add_argument("--asv-max-per-class", type=int, default=None,
+                        help="sous-échantillon d'ASVspoof eval par classe, stratifié par attaque")
+    parser.add_argument("--save-every", type=int, default=400, help="extraits entre deux sauvegardes")
+    arguments = parser.parse_args()
+
+    common.seed_everything(arguments.seed)
+    timer = common.Timer()
+
+    manifest = common.load_manifest(arguments)
+    wanted_clips = select_clips_to_score(manifest, arguments)
+
+    cache_folder = common.cache_directory(arguments, f"scores_{Path(arguments.weights).stem}")
+    cached_scores = common.read_cached_parts(cache_folder)
+    cached_uids = set() if cached_scores is None else set(cached_scores.uid)
+    clips_to_score = wanted_clips[~wanted_clips.uid.isin(cached_uids)]
+    print(f"À scorer : {len(wanted_clips)} | déjà en cache : {len(wanted_clips) - len(clips_to_score)} "
+          f"| restants : {len(clips_to_score)}")
+
+    if len(clips_to_score):
+        score_into_cache(clips_to_score, cache_folder, arguments)
+        cached_scores = common.read_cached_parts(cache_folder)
+
+    # ---- write the scores into the manifest
+    assert cached_scores is not None, "aucun score en cache"
+    score_per_uid = cached_scores.drop_duplicates("uid").set_index("uid").score
+    manifest["score"] = manifest.uid.map(score_per_uid)
+    manifest["score_utilise"] = manifest.uid.isin(wanted_clips.uid)  # what the analyses below use
+    common.write_parquet(manifest, common.manifest_path(arguments))
+
+    used_clip_counts = (manifest[manifest.score_utilise]
+                        .groupby(["corpus", "label"]).size().unstack(fill_value=0))
+    print(used_clip_counts.to_string())
+    print("Manifeste mis à jour :", common.manifest_path(arguments), "|", timer)
 
 
 if __name__ == "__main__":
