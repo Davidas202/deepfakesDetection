@@ -41,7 +41,9 @@ run() {
     python scripts/eval_eer.py --repo $S --weights $W --out "$f" "$@"
 }
 
-run dev      --corpus asv19 --split dev --root data/LA
+run dev      --corpus protocol \
+             --protocol data/LA/ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm.dev.trl.txt \
+             --audio_dir data/LA/ASVspoof2019_LA_dev/flac
 run asv19    --corpus asv19 --root data/LA
 run itw      --corpus itw   --root data/release_in_the_wild
 run mlitw    --corpus mlitw
