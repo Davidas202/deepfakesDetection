@@ -1,0 +1,25 @@
+# Poids de modèles (trop gros pour GitHub)
+*.pth
+*.pt
+poids/
+
+# Données
+data/
+*.flac
+*.wav
+*.zip
+*.tar
+*.tar.gz
+
+# Résultats
+scores/
+*.csv
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*:Zone.Identifier
+
+logs/
+runs/
