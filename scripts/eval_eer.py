@@ -35,13 +35,13 @@ def crop(x, seconds, mode):
     return x[start:start + n]
 
 
-def load_asv19(root):
-    proto = os.path.join(root, "ASVspoof2019_LA_cm_protocols", "ASVspoof2019.LA.cm.eval.trl.txt")
+def load_asv19(root, split="eval"):
+    proto = os.path.join(root, "ASVspoof2019_LA_cm_protocols", f"ASVspoof2019.LA.cm.{split}.trl.txt")
     items = []
     with open(proto) as f:
         for line in f:
             _, utt, _, _, key = line.split()
-            path = os.path.join(root, "ASVspoof2019_LA_eval", "flac", utt + ".flac")
+            path = os.path.join(root, f"ASVspoof2019_LA_{split}", "flac", utt + ".flac")
             items.append((utt, path, 1 if key == "bonafide" else 0))
     return items
 
@@ -129,6 +129,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw"])
     p.add_argument("--root", help="dossier du corpus (asv19, itw)")
+    p.add_argument("--split", default="eval", choices=["eval", "dev"],
+                   help="asv19 : partition à évaluer (dev = pour fixer le seuil)")
     p.add_argument("--lang", default=None, help="ML-ITW : filtrer une langue, ex. english")
     p.add_argument("--repo", required=True, help="chemin du dépôt SSL_Anti-spoofing")
     p.add_argument("--weights", required=True, help="Best_LA_model_for_DF.pth")
@@ -144,7 +146,7 @@ def main():
     print("Appareil :", device)
 
     if a.corpus == "asv19":
-        data = FileSet(load_asv19(a.root), a.duration, a.crop)
+        data = FileSet(load_asv19(a.root, a.split), a.duration, a.crop)
     elif a.corpus == "itw":
         data = FileSet(load_itw(a.root), a.duration, a.crop)
     else:
@@ -173,6 +175,7 @@ def main():
     print(f"AUC : {100 * roc_auc_score(labels, scores):.2f}")
 
     if a.out:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["utt", "label", "score_authentique"])
