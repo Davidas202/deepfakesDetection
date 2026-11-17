@@ -35,13 +35,13 @@ def crop(x, seconds, mode):
     return x[start:start + n]
 
 
-def load_asv19(root, split="eval"):
-    proto = os.path.join(root, "ASVspoof2019_LA_cm_protocols", f"ASVspoof2019.LA.cm.{split}.trl.txt")
+def load_asv19(root):
+    proto = os.path.join(root, "ASVspoof2019_LA_cm_protocols", "ASVspoof2019.LA.cm.eval.trl.txt")
     items = []
     with open(proto) as f:
         for line in f:
             _, utt, _, _, key = line.split()
-            path = os.path.join(root, f"ASVspoof2019_LA_{split}", "flac", utt + ".flac")
+            path = os.path.join(root, "ASVspoof2019_LA_eval", "flac", utt + ".flac")
             items.append((utt, path, 1 if key == "bonafide" else 0))
     return items
 
@@ -52,6 +52,29 @@ def load_itw(root):
         for row in csv.DictReader(f):
             items.append((row["file"], os.path.join(root, row["file"]),
                           1 if row["label"] == "bona-fide" else 0))
+    return items
+
+
+def load_protocol(protocol, audio_dir):
+    # Any ASVspoof-format protocol ("speaker key - attack label"), audio in audio_dir/<key>.flac
+    items = []
+    with open(protocol) as f:
+        for line in f:
+            _, utt, _, _, key = line.split()
+            items.append((utt, os.path.join(audio_dir, utt + ".flac"), 1 if key == "bonafide" else 0))
+    return items
+
+
+def load_mirror(manifest, split):
+    # Mirror pairs from the manifest of build_mirror_pairs.py: the trimmed bonafide and its clone
+    items = []
+    with open(manifest) as f:
+        for row in csv.DictReader(f):
+            if split and row["split"] != split:
+                continue
+            recording = row.get("recording_id") or row["utterance_id"]
+            items.append((recording + "_pair_bonafide", row["bonafide_path"], 1))
+            items.append((recording + "_pair_clone", row["clone_path"], 0))
     return items
 
 
@@ -74,8 +97,9 @@ class FileSet(Dataset):
     def __getitem__(self, i):
         utt, path, y = self.items[i]
         x, _ = librosa.load(path, sr=SR)
+        duration = len(x) / SR
         x = pad(crop(x, self.seconds, self.mode))
-        return torch.tensor(x, dtype=torch.float32), y, utt
+        return torch.tensor(x, dtype=torch.float32), y, utt, duration
 
 
 class HFSet(Dataset):
@@ -97,9 +121,10 @@ class HFSet(Dataset):
         utt = os.path.basename(a.get("path") or str(i))
         if sr != SR:
             x = librosa.resample(x, orig_sr=sr, target_sr=SR)
+        duration = len(x) / SR
         x = pad(crop(x, self.seconds, self.mode))
         y = 1 if r["label"] == "bona-fide" else 0
-        return torch.tensor(x), y, utt
+        return torch.tensor(x), y, utt, duration
 
 
 def compute_eer(labels, scores):
@@ -127,11 +152,13 @@ def build_model(repo, weights, device):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw"])
+    p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw", "protocol", "mirror"])
     p.add_argument("--root", help="dossier du corpus (asv19, itw)")
-    p.add_argument("--split", default="eval", choices=["eval", "dev"],
-                   help="asv19 : partition à évaluer (dev = pour fixer le seuil)")
     p.add_argument("--lang", default=None, help="ML-ITW : filtrer une langue, ex. english")
+    p.add_argument("--protocol", help="protocol : fichier de protocole au format ASVspoof")
+    p.add_argument("--audio_dir", help="protocol : dossier des .flac du protocole")
+    p.add_argument("--manifest", help="mirror : manifest.csv des paires miroir")
+    p.add_argument("--split", default=None, help="mirror : train, dev ou eval ; vide = tout")
     p.add_argument("--repo", required=True, help="chemin du dépôt SSL_Anti-spoofing")
     p.add_argument("--weights", required=True, help="Best_LA_model_for_DF.pth")
     p.add_argument("--duration", type=float, default=None, help="1, 2 ou 4 s ; vide = 4s")
@@ -146,11 +173,16 @@ def main():
     print("Appareil :", device)
 
     if a.corpus == "asv19":
-        data = FileSet(load_asv19(a.root, a.split), a.duration, a.crop)
+        data = FileSet(load_asv19(a.root), a.duration, a.crop)
+    elif a.corpus == "protocol":
+        data = FileSet(load_protocol(a.protocol, a.audio_dir), a.duration, a.crop)
+    elif a.corpus == "mirror":
+        data = FileSet(load_mirror(a.manifest, a.split), a.duration, a.crop)
     elif a.corpus == "itw":
         data = FileSet(load_itw(a.root), a.duration, a.crop)
     else:
-        data = HFSet(load_mlitw(a.lang), a.duration, a.crop)
+        mlitw = load_mlitw(a.lang)
+        data = HFSet(mlitw, a.duration, a.crop)
     if a.limit:
         data = torch.utils.data.Subset(data, range(min(a.limit, len(data))))
     print("Extraits :", len(data))
@@ -158,13 +190,14 @@ def main():
     model = build_model(a.repo, a.weights, device)
     loader = DataLoader(data, batch_size=a.batch, shuffle=False, num_workers=a.workers)
 
-    utts, labels, scores = [], [], []
+    utts, labels, scores, durations = [], [], [], []
     with torch.no_grad():
-        for x, y, u in tqdm(loader):
+        for x, y, u, d in tqdm(loader):
             out = model(x.to(device))
             scores += out[:, 1].cpu().numpy().ravel().tolist()
             labels += y.tolist()
             utts += list(u)
+            durations += d.tolist()
 
     labels, scores = np.array(labels), np.array(scores)
     print(f"Authentiques : {labels.sum()}  |  Synthétiques : {len(labels) - labels.sum()}")
@@ -175,11 +208,21 @@ def main():
     print(f"AUC : {100 * roc_auc_score(labels, scores):.2f}")
 
     if a.out:
+        # Original clip duration (before crop and pad); for ML-ITW, also its metadata, in loader order
+        columns = [utts, labels.tolist(), scores.tolist(), [round(d, 3) for d in durations]]
+        header = ["utt", "label", "score_authentique", "duree_s"]
+        if a.corpus == "mlitw":
+            meta = mlitw.select_columns(["speaker", "language", "platform"])
+            if a.limit:
+                meta = meta.select(range(len(utts)))
+            for name in ["speaker", "language", "platform"]:
+                columns.append(meta[name])
+                header.append(name)
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["utt", "label", "score_authentique"])
-            w.writerows(zip(utts, labels.tolist(), scores.tolist()))
+            w.writerow(header)
+            w.writerows(zip(*columns))
         print("Scores écrits dans", a.out)
 
 

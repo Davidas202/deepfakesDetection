@@ -3,23 +3,30 @@
 *.pt
 poids/
 
-# Données
+# Données et clones : jamais versionnés
 data/
+outputs/
 *.flac
 *.wav
+*.mp3
+*.m4a
 *.zip
 *.tar
 *.tar.gz
 
 # Résultats
 scores/
+logs/
+runs/
 *.csv
+!splits/*.csv
 
-# Python
+# Environnement et Python
+.venv/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
 *:Zone.Identifier
+.DS_Store
 
-logs/
-runs/
+ice_backup/*
