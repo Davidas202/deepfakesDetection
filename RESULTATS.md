@@ -108,3 +108,101 @@ Avec ~500 vraies voix dans les 5 000 extraits de dev, 0,19 % correspond à une o
 - **In-the-Wild** : le fine-tuning seul dégrade le modèle (10,48 → 12,63 %) ; avec augmentation, il passe à 7,93 %. L'écart entre les deux modèles fine-tunés (−4,7 points, 31 779 extraits) est attribuable à l'augmentation.
 - **ML-ITW** : les trois modèles restent proches du hasard (AUC 52 à 60), à toutes les durées. Les écarts de 1 à 3 points entre eux ne sont pas interprétables (1 598 extraits synthétiques en anglais). La robustesse aux conditions d'enregistrement ne suffit pas sur ce corpus.
 - **ASVspoof 2019** : la légère perte (0,15 → 0,40 à 0,47 %) vient du fine-tuning, pas de l'augmentation : elle apparaît aussi sans augmentation.
+
+### Taux d'erreur à seuil fixe
+
+L'EER fixe le seuil après coup, sur chaque corpus de test. Ici, le seuil est fixé une seule fois, au point EER du dev 2019 LA propre, puis appliqué tel quel aux corpus de test, comme dans un système déployé.
+Valeurs : **vraies voix rejetées (%) / synthétiques acceptées (%)**. Scripts : `scripts/seuil_fixe.py`, `slurm/eval_scores.sh`.
+
+| Corpus | Étape 1 | Sans augmentation | Avec augmentation |
+|---|---|---|---|
+| ASVspoof 2019 LA eval | 0,05 / 0,49 | 0,04 / 1,38 | 0,04 / 4,89 |
+| In-the-Wild | 49,73 / 0,43 | 22,21 / 6,19 | 29,26 / 2,43 |
+| ML-ITW complet | 92,21 / 5,25 | 89,67 / 6,43 | 78,32 / 16,19 |
+| ML-ITW anglais | 84,55 / 9,07 | 80,28 / 15,02 | 65,21 / 21,96 |
+| *Seuil (EER du dev)* | *−1,77 (0,00 %)* | *5,31 (0,04 %)* | *−2,28 (0,04 %)* |
+
+- **ML-ITW** : les trois modèles rejettent la grande majorité des vraies voix. Avec augmentation, le modèle en rejette moins (78 % contre 92 %), mais accepte trois fois plus de synthétiques : il déplace le compromis sans mieux séparer les classes (EER inchangé).
+- **Seuil instable** : l'EER du dev vaut 0,00 à 0,04 %, soit zéro ou une erreur sur ~25 000 extraits. Le seuil peut tomber n'importe où dans l'écart entre les classes (de −2,28 à 5,31 selon le modèle), ce qui rend les comparaisons **entre** modèles fragiles. L'EER reste la mesure principale ; ce tableau illustre le sens des erreurs.
+
+---
+
+## Piste B : dégradation contrôlée d'In-the-Wild
+
+### Question
+
+Le modèle fonctionne sur In-the-Wild (~10 %) et s'effondre sur ML-ITW (~44 %). On applique à In-the-Wild **une transformation à la fois**, qui imite une différence avec ML-ITW, pour trouver laquelle reproduit l'échec. Chaque transformation est appliquée de la même façon aux vraies et aux fausses voix.
+
+### Méthode
+
+Script : `scripts/degrade_itw.py`, `slurm/degrade_itw.sh`. Aucun entraînement.
+
+| Condition | Transformation | Ce qu'elle imite |
+|---|---|---|
+| `ref` | aucune | point de comparaison |
+| `aac128`, `aac64` | encodage puis décodage AAC (ffmpeg) | réencodage des plateformes vidéo |
+| `mp3_32` | MP3 32 kb/s | compression forte |
+| `opus_16` | Opus 16 kb/s (encodeur interne de ffmpeg) | messages vocaux d'applications |
+| `bande_8k` | rééchantillonné à 8 kHz puis ramené à 16 kHz | audio de faible qualité, téléphone |
+| `niveau` | même niveau RMS (−23 dBFS) pour tous les extraits | écart de volume entre vrais et faux de ML-ITW |
+| `vad` | Silero VAD : du début de la première parole à la fin de la dernière (réglages par défaut, `speech_pad_ms=0`, comme `build_mirror_pairs.py`) | découpage par VAD de ML-ITW |
+| `vad_aac64` | VAD puis AAC 64 kb/s | combinaison des deux |
+
+- **Sous-ensemble** : 8 000 extraits d'In-the-Wild, même fraction pour chacun des 54 locuteurs, graine fixe (1234). La référence de l'étape 1 y donne 10,88 % (10,48 % sur le corpus complet) : le sous-ensemble est représentatif.
+- **Intervalles** : IC à 95 % de l'EER par bootstrap sur les locuteurs (200 tirages).
+- **Seuil** : le même seuil EER du dev 2019 LA que dans le tableau précédent, propre à chaque modèle.
+
+### Résultats
+
+Valeurs : **EER (%) [IC 95 %] / vraies voix rejetées (%)** au seuil du dev.
+
+| Condition | Étape 1 | Sans augmentation | Avec augmentation |
+|---|---|---|---|
+| `ref` | 10,88 [7,8 ; 14,5] / 49,0 | 12,96 [9,9 ; 16,8] / 22,0 | 8,51 [6,0 ; 10,9] / 29,0 |
+| `aac128` | 10,74 [6,8 ; 14,6] / 39,1 | 12,14 [9,4 ; 15,8] / 30,3 | 8,64 [5,7 ; 11,3] / 18,8 |
+| `aac64` | 9,73 [6,3 ; 13,5] / 37,5 | 12,32 [9,5 ; 15,8] / 31,4 | 8,54 [5,7 ; 11,0] / 18,5 |
+| `mp3_32` | 12,24 [8,7 ; 16,5] / 48,6 | 13,54 [10,5 ; 17,1] / 42,4 | 10,00 [6,9 ; 13,2] / 24,1 |
+| `opus_16` | **29,05 [24,0 ; 35,2] / 97,6** | **22,72 [18,3 ; 27,8] / 81,6** | 13,60 [10,7 ; 16,9] / 32,7 |
+| `bande_8k` | 13,09 [9,7 ; 17,3] / 58,5 | 14,57 [11,0 ; 18,5] / 26,8 | 10,68 [7,4 ; 13,8] / 26,2 |
+| `niveau` | 7,29 [5,2 ; 9,8] / 41,7 | 7,97 [5,7 ; 10,9] / 21,5 | 6,00 [3,9 ; 7,9] / 25,8 |
+| `vad` | 13,66 [11,0 ; 17,0] / **90,0** | 12,22 [9,7 ; 15,6] / **90,1** | 9,70 [7,2 ; 12,3] / **63,3** |
+| `vad_aac64` | 16,75 [12,5 ; 21,5] / **84,2** | 19,19 [14,1 ; 24,8] / **85,1** | 8,91 [6,8 ; 11,5] / **82,8** |
+
+Synthétiques acceptées (%) :
+
+| Condition | Étape 1 | Sans augmentation | Avec augmentation |
+|---|---|---|---|
+| `ref` | 0,51 | 7,07 | 2,89 |
+| `opus_16` | 0,24 | 0,78 | 5,17 |
+| `vad` | 0,10 | 0,48 | 1,43 |
+| `vad_aac64` | 0,41 | 0,71 | 0,99 |
+
+### Lecture
+
+On compare surtout chaque condition à `ref` **pour un même modèle** (même seuil), ce qui évite l'instabilité du seuil entre modèles.
+
+- **Opus 16 kb/s casse les modèles non augmentés.** Pour le modèle de l'étape 1, l'EER triple (10,9 → 29,1 %) et 98 % des vraies voix sont rejetées ; sans augmentation, 13,0 → 22,7 % et 82 %. Avec augmentation, l'effet est faible (8,5 → 13,6 %, 33 %). La robustesse à Opus vient donc de l'augmentation, pas du fine-tuning seul. Réserve : Opus 16 kb/s fait partie des débits vus pendant l'entraînement augmenté.
+- **Le découpage par VAD reproduit le symptôme de ML-ITW pour tous les modèles.** L'EER bouge peu (les classes restent séparables), mais tous les scores glissent vers « synthétique » : 90 %, 90 % et 63 % de vraies voix rejetées, et 83 à 85 % pour les trois modèles avec l'AAC en plus. Ni le fine-tuning ni l'augmentation actuelle ne corrigent cet effet. Interprétation : le modèle s'appuie sur les silences de début et de fin, plus longs chez les vraies voix d'ASVspoof 2019 (Müller et al.) ; ML-ITW, découpé par VAD, n'en a presque pas.
+- **AAC, MP3 et bande passante ne sont pas en cause** : effets faibles, et l'AAC réduit même un peu l'EER.
+- **Normaliser le niveau améliore les trois modèles** (EER de 6,0 à 8,0 %) : le volume semble brouiller un peu leurs décisions.
+- **Aucune condition n'atteint l'EER de ML-ITW (~44 %).** La pire, Opus pour le modèle de l'étape 1, s'arrête à 29 %. Le canal et le découpage expliquent le biais vers « synthétique », mais pas toute la perte de séparation ; restent probablement les générateurs récents, la langue et le style de parole.
+
+### Limites
+
+- Les taux à seuil fixe dépendent d'un seuil mal déterminé (voir plus haut) ; l'EER et l'AUC sont plus fiables.
+- In-the-Wild sert ici à orienter la piste D : son chiffre d'évaluation n'est plus tout à fait indépendant. Le chiffre de référence du rapport reste la partie finale de ML-ITW.
+- Une seule transformation à la fois (sauf `vad_aac64`) : les interactions entre conditions ne sont pas mesurées.
+
+### Suite (piste D)
+
+Cible la plus claire : **le découpage par VAD**. Fine-tuner avec les silences retirés des extraits d'ASVspoof 2019 (mêmes réglages Silero), en gardant la même augmentation, les mêmes réglages et la même sélection que le modèle augmenté, qui sert de témoin. Évaluer sur `vad` et `vad_aac64` d'In-the-Wild, puis sur la partie diagnostic de ML-ITW.
+
+### Reproduire
+
+```bash
+sbatch slurm/degrade_itw.sh poids/Best_LA_model_for_DF.pth tak
+sbatch slurm/degrade_itw.sh runs/noaug/best.pth noaug
+sbatch slurm/degrade_itw.sh runs/aug/best.pth aug
+```
+
+Chaque job lit le seuil dans `scores/<modèle>_dev.csv` (produit par `slurm/eval_scores.sh`) et écrit ses scores dans `scores/piste_b/` (~50 min par modèle, tranche MIG H100).
