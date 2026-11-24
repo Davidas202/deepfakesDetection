@@ -19,6 +19,7 @@ This script only
     differs only by the synthesis;
   - writes the protocols under --out/protocols/: every original line of the split,
     then the pair lines.
+The links are relative, so a corpus built on one machine can be copied (rsync -a) to another.
 The links do not change the original protocols, so data/LA stays usable as before;
 they can be removed with: find data/LA -name '*_pair_*.flac' -delete
 Pairs of the eval split are never added: they stay for the final test.
@@ -49,14 +50,16 @@ PROTOCOL_FILE_BY_SPLIT = {
 SPLITS = list(PROTOCOL_FILE_BY_SPLIT)
 
 
+# Relative link, so a corpus built on the Mac stays valid once copied with rsync -a to ICE
+# (same layout under the repository).
 def link(target: Path, link_path: Path) -> None:
     if not target.exists():
         raise FileNotFoundError(f"missing audio file: {target}")
     if link_path.is_symlink():
-        if Path(os.readlink(link_path)) == target:
+        if link_path.resolve() == target.resolve():
             return  # already linked by an earlier build
         raise FileExistsError(f"{link_path} already points to {os.readlink(link_path)}")
-    os.symlink(target, link_path)
+    os.symlink(os.path.relpath(target, link_path.parent), link_path)
 
 
 # Original protocol lines of a split, kept as they are, with the audio they point to.

@@ -54,6 +54,31 @@ RAWBOOST_DEFAULTS = {
 }
 
 
+# CPUs this process may use (sched_getaffinity does not exist on macOS).
+def available_cpu_count() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+# CUDA on ICE, MPS on an Apple Silicon Mac, CPU otherwise.
+def detect_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+# Peak memory of the device in GiB (CUDA: peak allocated; MPS: memory currently held by the driver).
+def peak_memory_gib(device: str) -> float:
+    if device == "cuda":
+        return torch.cuda.max_memory_allocated() / 2**30
+    if device == "mps":
+        return torch.mps.driver_allocated_memory() / 2**30
+    return 0.0
+
+
 def parse_arguments() -> argparse.Namespace:
     argument_parser = argparse.ArgumentParser(description="Fine-tune XLS-R + AASIST with low GPU memory.")
     argument_parser.add_argument("--corpus", type=Path, required=True, help="directory written by build_protocol.py")
@@ -73,7 +98,7 @@ def parse_arguments() -> argparse.Namespace:
                                  help="weights of spoof and bonafide in the cross-entropy, as Tak")
     argument_parser.add_argument("--algo", type=int, default=3, help="RawBoost (main_SSL_DF.py uses 3)")
     argument_parser.add_argument("--seed", type=int, default=1234)
-    argument_parser.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)))
+    argument_parser.add_argument("--workers", type=int, default=available_cpu_count())
     argument_parser.add_argument("--adam-8bit", action="store_true")
     argument_parser.add_argument("--freeze-feature-extractor", action="store_true")
     argument_parser.add_argument("--bf16", action="store_true")
@@ -112,6 +137,7 @@ def make_optimizer(model: nn.Module, arguments: argparse.Namespace):
     return torch.optim.Adam(trainable_parameters, lr=arguments.lr, weight_decay=arguments.weight_decay)
 
 
+# bfloat16 autocast exists on CUDA only here (torch 2.5 on MPS falls back to float32 with a warning).
 def autocast(arguments: argparse.Namespace):
     return torch.autocast("cuda", dtype=torch.bfloat16) if arguments.bf16 else nullcontext()
 
@@ -137,7 +163,7 @@ def train_epoch(model, loader, optimizer, criterion, arguments, device, epoch) -
             if updates % arguments.log_every == 0:
                 seconds_per_batch = (time.perf_counter() - epoch_start) / batch_index
                 print(f"[epoch {epoch}] batch {batch_index}/{len(loader)}  loss {total_loss / total_files:.4f}  "
-                      f"{seconds_per_batch:.2f} s/batch  peak GPU {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB",
+                      f"{seconds_per_batch:.2f} s/batch  peak GPU {peak_memory_gib(device):.2f} GiB",
                       flush=True)
     return total_loss / total_files
 
@@ -163,7 +189,9 @@ def main() -> None:
     from data_utils_SSL import Dataset_ASVspoof2019_train, genSpoof_list
 
     set_random_seed(arguments.seed, arguments)
-    device = "cuda"
+    device = detect_device()
+    if device != "cuda" and (arguments.bf16 or arguments.adam_8bit):
+        raise SystemExit("--bf16 and --adam-8bit need CUDA: on a Mac (MPS), train in float32 with plain Adam")
     arguments.out.mkdir(parents=True, exist_ok=True)
     run_path = arguments.out / "run.json"
     run_record = {
@@ -171,7 +199,7 @@ def main() -> None:
         "command": " ".join(sys.argv),
         "arguments": {name: str(value) for name, value in vars(arguments).items() if name not in RAWBOOST_DEFAULTS},
         "rawboost_parameters": RAWBOOST_DEFAULTS,
-        "gpu": torch.cuda.get_device_name(0),
+        "gpu": torch.cuda.get_device_name(0) if device == "cuda" else device,
         "torch": torch.__version__,
         "epochs": [],
     }
@@ -198,9 +226,9 @@ def main() -> None:
                                          base_dir=f"{arguments.la_root.resolve()}/ASVspoof2019_LA_dev/",
                                          algo=arguments.algo)
     train_loader = DataLoader(train_set, batch_size=arguments.batch_size, num_workers=arguments.workers,
-                              shuffle=True, drop_last=True, pin_memory=True, persistent_workers=True)
+                              shuffle=True, drop_last=True, pin_memory=device == "cuda", persistent_workers=True)
     dev_loader = DataLoader(dev_set, batch_size=arguments.batch_size, num_workers=arguments.workers,
-                            shuffle=False, pin_memory=True, persistent_workers=True)
+                            shuffle=False, pin_memory=device == "cuda", persistent_workers=True)
     print(f"{len(train_files)} training files, {len(dev_files)} validation files, "
           f"{len(train_loader)} batches per epoch, update every {arguments.accumulation}", flush=True)
     run_record["files"] = {"train": len(train_files), "dev": len(dev_files)}
@@ -210,7 +238,8 @@ def main() -> None:
     run_path.write_text(json.dumps(run_record, indent=2) + "\n")
 
     for epoch in range(arguments.start_epoch, arguments.start_epoch + arguments.num_epochs):
-        torch.cuda.reset_peak_memory_stats()
+        if device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
         epoch_start = time.perf_counter()
         train_loss = train_epoch(model, train_loader, optimizer, criterion, arguments, device, epoch)
         train_seconds = time.perf_counter() - epoch_start
@@ -223,7 +252,7 @@ def main() -> None:
             "dev_loss": round(dev_loss, 6),
             "train_minutes": round(train_seconds / 60, 1),
             "total_minutes": round((time.perf_counter() - epoch_start) / 60, 1),
-            "peak_gpu_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+            "peak_gpu_gib": round(peak_memory_gib(device), 2),
             "checkpoint": str(checkpoint_path),
         }
         run_record["epochs"].append(epoch_record)
