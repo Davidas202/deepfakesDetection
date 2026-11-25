@@ -14,6 +14,8 @@ Memory options (see the README of the run in --out/run.json):
                               their activations are no longer kept for backpropagation
   --bf16                      mixed precision: matrix products and activations in bfloat16,
                               weights and updates in float32
+  --fp16                      same with float16, for GPUs without bfloat16 (T4); the loss is
+                              scaled (GradScaler) so small gradients do not underflow
   --accumulation K            gradients of K batches summed before each update, so the
                               update is that of a batch of K x --batch-size (BatchNorm still
                               sees --batch-size files)
@@ -102,9 +104,13 @@ def parse_arguments() -> argparse.Namespace:
     argument_parser.add_argument("--adam-8bit", action="store_true")
     argument_parser.add_argument("--freeze-feature-extractor", action="store_true")
     argument_parser.add_argument("--bf16", action="store_true")
+    argument_parser.add_argument("--fp16", action="store_true",
+                                 help="float16 mixed precision with loss scaling, for GPUs without bfloat16 (T4)")
     argument_parser.add_argument("--log-every", type=int, default=100, help="print progress every N updates")
     argument_parser.add_argument("--note", default="", help="why this run was made, saved in run.json")
     arguments = argument_parser.parse_args()
+    if arguments.bf16 and arguments.fp16:
+        argument_parser.error("choose --bf16 or --fp16, not both")
     # Names Tak's code reads from args
     for name, value in RAWBOOST_DEFAULTS.items():
         setattr(arguments, name, value)
@@ -137,12 +143,17 @@ def make_optimizer(model: nn.Module, arguments: argparse.Namespace):
     return torch.optim.Adam(trainable_parameters, lr=arguments.lr, weight_decay=arguments.weight_decay)
 
 
-# bfloat16 autocast exists on CUDA only here (torch 2.5 on MPS falls back to float32 with a warning).
+# Mixed precision on CUDA only (torch 2.5 on MPS falls back to float32 with a warning).
 def autocast(arguments: argparse.Namespace):
-    return torch.autocast("cuda", dtype=torch.bfloat16) if arguments.bf16 else nullcontext()
+    if arguments.bf16:
+        return torch.autocast("cuda", dtype=torch.bfloat16)
+    if arguments.fp16:
+        return torch.autocast("cuda", dtype=torch.float16)
+    return nullcontext()
 
 
-def train_epoch(model, loader, optimizer, criterion, arguments, device, epoch) -> float:
+# loss_scaler is a GradScaler with --fp16, None otherwise (bf16 and float32 need no loss scaling).
+def train_epoch(model, loader, optimizer, criterion, arguments, device, epoch, loss_scaler=None) -> float:
     model.train()
     total_loss, total_files, updates = 0.0, 0, 0
     optimizer.zero_grad(set_to_none=True)
@@ -153,11 +164,18 @@ def train_epoch(model, loader, optimizer, criterion, arguments, device, epoch) -
         with autocast(arguments):
             batch_out = model(batch_x)
         batch_loss = criterion(batch_out.float(), batch_y)
-        (batch_loss / arguments.accumulation).backward()
+        if loss_scaler is None:
+            (batch_loss / arguments.accumulation).backward()
+        else:
+            loss_scaler.scale(batch_loss / arguments.accumulation).backward()
         total_loss += batch_loss.item() * batch_x.size(0)
         total_files += batch_x.size(0)
         if batch_index % arguments.accumulation == 0 or batch_index == len(loader):
-            optimizer.step()
+            if loss_scaler is None:
+                optimizer.step()
+            else:
+                loss_scaler.step(optimizer)  # skipped when the scaled gradients overflowed
+                loss_scaler.update()
             optimizer.zero_grad(set_to_none=True)
             updates += 1
             if updates % arguments.log_every == 0:
@@ -190,8 +208,11 @@ def main() -> None:
 
     set_random_seed(arguments.seed, arguments)
     device = detect_device()
-    if device != "cuda" and (arguments.bf16 or arguments.adam_8bit):
-        raise SystemExit("--bf16 and --adam-8bit need CUDA: on a Mac (MPS), train in float32 with plain Adam")
+    if device != "cuda" and (arguments.bf16 or arguments.fp16 or arguments.adam_8bit):
+        raise SystemExit("--bf16, --fp16 and --adam-8bit need CUDA: on a Mac (MPS), train in float32 with plain Adam")
+    # Native bfloat16 needs compute capability 8.0 (Ampere) or more; is_bf16_supported() also counts emulation
+    if arguments.bf16 and torch.cuda.get_device_capability()[0] < 8:
+        raise SystemExit(f"{torch.cuda.get_device_name(0)} has no native bfloat16: use --fp16")
     arguments.out.mkdir(parents=True, exist_ok=True)
     run_path = arguments.out / "run.json"
     run_record = {
@@ -234,6 +255,7 @@ def main() -> None:
     run_record["files"] = {"train": len(train_files), "dev": len(dev_files)}
 
     optimizer = make_optimizer(model, arguments)
+    loss_scaler = torch.amp.GradScaler("cuda") if arguments.fp16 else None
     criterion = nn.CrossEntropyLoss(weight=torch.tensor(arguments.class_weights, device=device))
     run_path.write_text(json.dumps(run_record, indent=2) + "\n")
 
@@ -241,7 +263,7 @@ def main() -> None:
         if device == "cuda":
             torch.cuda.reset_peak_memory_stats()
         epoch_start = time.perf_counter()
-        train_loss = train_epoch(model, train_loader, optimizer, criterion, arguments, device, epoch)
+        train_loss = train_epoch(model, train_loader, optimizer, criterion, arguments, device, epoch, loss_scaler)
         train_seconds = time.perf_counter() - epoch_start
         dev_loss = validation_loss(model, dev_loader, criterion, arguments, device)
         checkpoint_path = arguments.out / f"epoch_{epoch}.pth"
