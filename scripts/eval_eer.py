@@ -1,6 +1,7 @@
 import argparse
 import csv
 import io
+import json
 import os
 import sys
 
@@ -78,6 +79,18 @@ def load_mirror(manifest, split):
     return items
 
 
+def load_csv(path, root):
+    # Liste au format subset_*.csv de spoofceleb_select.py : file, speaker, attack, label, path
+    # (path relatif à root). Renvoie aussi le locuteur et l'attaque de chaque extrait.
+    items, meta = [], {}
+    with open(path) as f:
+        for row in csv.DictReader(f):
+            utt = row["file"]
+            items.append((utt, os.path.join(root, row["path"]), int(row["label"])))
+            meta[utt] = (row["speaker"], row["attack"])
+    return items, meta
+
+
 def load_mlitw(lang):
     from datasets import Audio, load_dataset
     ds = load_dataset("nccm2p2/ML-ITW", split="eval")
@@ -88,8 +101,9 @@ def load_mlitw(lang):
 
 
 class FileSet(Dataset):
-    def __init__(self, items, seconds, mode):
+    def __init__(self, items, seconds, mode, vad_bounds=None):
         self.items, self.seconds, self.mode = items, seconds, mode
+        self.vad_bounds = vad_bounds
 
     def __len__(self):
         return len(self.items)
@@ -97,6 +111,11 @@ class FileSet(Dataset):
     def __getitem__(self, i):
         utt, path, y = self.items[i]
         x, _ = librosa.load(path, sr=SR)
+        if self.vad_bounds is not None:
+            # silences de début et de fin retirés (bornes de vad_bounds.py)
+            b = self.vad_bounds.get(utt)
+            if b is not None:
+                x = x[b["start"]:b["end"]]
         duration = len(x) / SR
         x = pad(crop(x, self.seconds, self.mode))
         return torch.tensor(x, dtype=torch.float32), y, utt, duration
@@ -152,7 +171,9 @@ def build_model(repo, weights, device):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw", "protocol", "mirror"])
+    p.add_argument("--corpus", required=True, choices=["asv19", "itw", "mlitw", "protocol", "mirror", "csv"])
+    p.add_argument("--csv", help="csv : liste d'extraits (subset_*.csv de SpoofCeleb)")
+    p.add_argument("--audio_root", help="csv : dossier auquel les chemins de la colonne path sont relatifs")
     p.add_argument("--root", help="dossier du corpus (asv19, itw)")
     p.add_argument("--lang", default=None, help="ML-ITW : filtrer une langue, ex. english")
     p.add_argument("--protocol", help="protocol : fichier de protocole au format ASVspoof")
@@ -167,19 +188,38 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--limit", type=int, default=None, help="n'évaluer que N extraits (test rapide)")
     p.add_argument("--out", default=None, help="fichier CSV des scores")
+    p.add_argument("--vad", default=None,
+                   help="bornes de parole (JSON de vad_bounds.py) : retire les silences de début et de fin "
+                        "(asv19, protocol, itw)")
     a = p.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print("Appareil :", device)
 
+    vad = None
+    if a.vad:
+        if a.corpus in ("mlitw", "mirror"):
+            raise SystemExit("--vad : seulement pour asv19, protocol et itw")
+        with open(a.vad) as f:
+            vad = json.load(f)["bounds"]
+        print("Silences de début et de fin retirés :", a.vad)
+
     if a.corpus == "asv19":
-        data = FileSet(load_asv19(a.root), a.duration, a.crop)
+        items = load_asv19(a.root)
     elif a.corpus == "protocol":
-        data = FileSet(load_protocol(a.protocol, a.audio_dir), a.duration, a.crop)
+        items = load_protocol(a.protocol, a.audio_dir)
+    elif a.corpus == "itw":
+        items = load_itw(a.root)
+    elif a.corpus == "csv":
+        items, csv_meta = load_csv(a.csv, a.audio_root)
+    if a.corpus in ("asv19", "protocol", "itw", "csv"):
+        if vad is not None:
+            missing = [u for u, _, _ in items if u not in vad]
+            if missing:
+                raise SystemExit(f"--vad : {len(missing)} extraits sans bornes (ex. {missing[0]})")
+        data = FileSet(items, a.duration, a.crop, vad)
     elif a.corpus == "mirror":
         data = FileSet(load_mirror(a.manifest, a.split), a.duration, a.crop)
-    elif a.corpus == "itw":
-        data = FileSet(load_itw(a.root), a.duration, a.crop)
     else:
         mlitw = load_mlitw(a.lang)
         data = HFSet(mlitw, a.duration, a.crop)
@@ -208,9 +248,14 @@ def main():
     print(f"AUC : {100 * roc_auc_score(labels, scores):.2f}")
 
     if a.out:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         # Original clip duration (before crop and pad); for ML-ITW, also its metadata, in loader order
         columns = [utts, labels.tolist(), scores.tolist(), [round(d, 3) for d in durations]]
         header = ["utt", "label", "score_authentique", "duree_s"]
+        if a.corpus == "csv":
+            columns.append([csv_meta[u][0] for u in utts])
+            columns.append([csv_meta[u][1] for u in utts])
+            header += ["speaker", "attack"]
         if a.corpus == "mlitw":
             meta = mlitw.select_columns(["speaker", "language", "platform"])
             if a.limit:
@@ -218,7 +263,6 @@ def main():
             for name in ["speaker", "language", "platform"]:
                 columns.append(meta[name])
                 header.append(name)
-        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(header)

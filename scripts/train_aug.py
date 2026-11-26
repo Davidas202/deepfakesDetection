@@ -27,15 +27,22 @@ from augment import Augmenter, noise_bank, rir_bank
 
 class AugmentedASVspoof(Dataset_ASVspoof2019_train):
 
-    def __init__(self, args, list_IDs, labels, base_dir, algo, augment=None, fixed_seed=None):
+    def __init__(self, args, list_IDs, labels, base_dir, algo, augment=None, fixed_seed=None,
+                 vad_bounds=None):
         super().__init__(args, list_IDs, labels, base_dir, algo)
         self.augment = augment
         self.fixed_seed = fixed_seed
+        self.vad_bounds = vad_bounds
 
     def __getitem__(self, index):
         import librosa
         utt_id = self.list_IDs[index]
         x, fs = librosa.load(os.path.join(self.base_dir, "flac", utt_id + ".flac"), sr=16000)
+        if self.vad_bounds is not None:
+            # silences de début et de fin retirés (bornes de vad_bounds.py), avant pad et augmentation
+            b = self.vad_bounds.get(utt_id)
+            if b is not None:
+                x = x[b["start"]:b["end"]]
         x = process_Rawboost_feature(x, fs, self.args, self.algo)
         x = pad(x, self.cut)
         if self.augment is not None:
@@ -139,6 +146,9 @@ def parse_args():
     p.add_argument("--snr_max", type=float, default=20.0)
     p.add_argument("--no_augment", action="store_true",
                    help="entraînement sans augmentation ; le dev augmenté reste calculé et sert à la sélection")
+    p.add_argument("--vad", default=None,
+                   help="bornes de parole (JSON de vad_bounds.py) : retire les silences de début et de fin "
+                        "du train et du dev")
     p.add_argument("--algo", type=int, default=0,
                    help="RawBoost de Tak et al. (0 = désactivé, pour un témoin propre)")
     p.add_argument("--ssl_dir", default=str(SSL_DIR), help="dossier où model.py trouve xlsr2_300m.pt")
@@ -162,7 +172,7 @@ def parse_args():
     args = p.parse_args()
 
     for k in ("database_path", "protocols_dir", "noise_dir", "rir_dir", "ssl_dir",
-              "init_model", "out_dir"):
+              "init_model", "out_dir", "vad"):
         if getattr(args, k):
             setattr(args, k, os.path.abspath(getattr(args, k)))
     if args.protocols_dir is None:
@@ -221,12 +231,22 @@ def main():
     proto = Path(args.protocols_dir)
     lab_tr, ids_tr = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.train.trn.txt"), is_train=True)
     lab_dev, ids_dev = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.dev.trl.txt"))
+    vad_bounds = None
+    if args.vad:
+        vad_bounds = json.loads(Path(args.vad).read_text())["bounds"]
+        missing = [u for u in list(ids_tr) + list(ids_dev) if u not in vad_bounds]
+        if missing:
+            raise SystemExit(f"--vad : {len(missing)} extraits sans bornes (ex. {missing[0]}) ; "
+                             "relancer vad_bounds.py sur train et dev")
+        log(f"Silences de début et de fin retirés (train et dev) : {args.vad}")
     base = Path(args.database_path)
     train_set = AugmentedASVspoof(args, ids_tr, lab_tr, str(base / "ASVspoof2019_LA_train"),
-                                  args.algo, None if args.no_augment else augment)
+                                  args.algo, None if args.no_augment else augment,
+                                  vad_bounds=vad_bounds)
     dev_dir = str(base / "ASVspoof2019_LA_dev")
-    dev_clean = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, None)
-    dev_aug = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, augment, fixed_seed=10_000) \
+    dev_clean = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, None, vad_bounds=vad_bounds)
+    dev_aug = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, augment, fixed_seed=10_000,
+                                vad_bounds=vad_bounds) \
         if augment is not None else None
     rng = random.Random(args.seed)
     if args.max_train:
