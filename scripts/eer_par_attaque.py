@@ -41,6 +41,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scores", nargs="+", help="CSV <modèle>_<corpus>.csv avec colonnes label, score_authentique, attack")
     p.add_argument("--dev_dir", default=None, help="dossier des scores/<modèle>_dev.csv (pour le seuil fixe)")
+    p.add_argument("--dev_suffix", default="dev", help="dev = dev ASVspoof 2019, scdev = dev SpoofCeleb")
     p.add_argument("--out", default=None, help="CSV du résumé")
     a = p.parse_args()
 
@@ -50,8 +51,8 @@ def main():
         model = name.rsplit("_sc_", 1)[0] if "_sc_" in name else name.split("_")[0]
         y, s, att = read(path)
         seuil = None
-        if a.dev_dir and os.path.exists(os.path.join(a.dev_dir, f"{model}_dev.csv")):
-            dy, ds, _ = read(os.path.join(a.dev_dir, f"{model}_dev.csv"), attack_col=False)
+        if a.dev_dir and os.path.exists(os.path.join(a.dev_dir, f"{model}_{a.dev_suffix}.csv")):
+            dy, ds, _ = read(os.path.join(a.dev_dir, f"{model}_{a.dev_suffix}.csv"), attack_col=False)
             seuil = seuil_eer(dy, ds)
         bona = s[y == 1]
         frr = float(np.mean(bona < seuil)) if seuil is not None else float("nan")
