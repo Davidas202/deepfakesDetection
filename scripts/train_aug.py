@@ -28,16 +28,19 @@ from augment import Augmenter, noise_bank, rir_bank
 class AugmentedASVspoof(Dataset_ASVspoof2019_train):
 
     def __init__(self, args, list_IDs, labels, base_dir, algo, augment=None, fixed_seed=None,
-                 vad_bounds=None):
+                 vad_bounds=None, paths=None):
         super().__init__(args, list_IDs, labels, base_dir, algo)
         self.augment = augment
         self.fixed_seed = fixed_seed
         self.vad_bounds = vad_bounds
+        self.paths = paths  # utt -> chemin complet (SpoofCeleb, mélange) ; sinon <base_dir>/flac/<utt>.flac
 
     def __getitem__(self, index):
         import librosa
         utt_id = self.list_IDs[index]
-        x, fs = librosa.load(os.path.join(self.base_dir, "flac", utt_id + ".flac"), sr=16000)
+        path = self.paths[utt_id] if self.paths is not None else \
+            os.path.join(self.base_dir, "flac", utt_id + ".flac")
+        x, fs = librosa.load(path, sr=16000)
         if self.vad_bounds is not None:
             # silences de début et de fin retirés (bornes de vad_bounds.py), avant pad et augmentation
             b = self.vad_bounds.get(utt_id)
@@ -131,7 +134,18 @@ def evaluate(model, loader, criterion, device, amp_dtype):
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--database_path", required=True,
+    p.add_argument("--train_csv", default=None,
+                   help="entraînement sur une liste CSV (subset_train.csv de SpoofCeleb : file, label, path) "
+                        "au lieu d'ASVspoof 2019")
+    p.add_argument("--dev_csv", default=None,
+                   help="dev de sélection en CSV (subset_development.csv) ; requis avec --train_csv")
+    p.add_argument("--audio_root", default=None, help="dossier auquel la colonne path des CSV est relative")
+    p.add_argument("--exclude_speakers", default=None,
+                   help="avec --train_csv : fichier d'identifiants de locuteurs à retirer du train "
+                        "(locuteurs en commun avec les corpus de test, locuteurs_communs.py)")
+    p.add_argument("--mix_asv19", action="store_true",
+                   help="avec --train_csv : ajoute le train d'ASVspoof 2019 au train CSV (le dev reste le CSV)")
+    p.add_argument("--database_path", default=None,
                    help="dossier LA contenant ASVspoof2019_LA_train/ et ASVspoof2019_LA_dev/")
     p.add_argument("--protocols_dir", default=None,
                    help="défaut : <database_path>/ASVspoof2019_LA_cm_protocols")
@@ -146,7 +160,7 @@ def parse_args():
     p.add_argument("--snr_max", type=float, default=20.0)
     p.add_argument("--no_augment", action="store_true",
                    help="entraînement sans augmentation ; le dev augmenté reste calculé et sert à la sélection")
-    p.add_argument("--vad", default=None,
+    p.add_argument("--vad", nargs="+", default=None,
                    help="bornes de parole (JSON de vad_bounds.py) : retire les silences de début et de fin "
                         "du train et du dev")
     p.add_argument("--algo", type=int, default=0,
@@ -172,10 +186,16 @@ def parse_args():
     args = p.parse_args()
 
     for k in ("database_path", "protocols_dir", "noise_dir", "rir_dir", "ssl_dir",
-              "init_model", "out_dir", "vad"):
+              "init_model", "out_dir", "train_csv", "dev_csv", "audio_root", "exclude_speakers"):
         if getattr(args, k):
             setattr(args, k, os.path.abspath(getattr(args, k)))
-    if args.protocols_dir is None:
+    if args.vad:
+        args.vad = [os.path.abspath(v) for v in args.vad]
+    if args.train_csv and not (args.dev_csv and args.audio_root):
+        p.error("--train_csv demande aussi --dev_csv et --audio_root")
+    if (not args.train_csv or args.mix_asv19) and not args.database_path:
+        p.error("--database_path est requis (ASVspoof 2019), sauf avec --train_csv sans --mix_asv19")
+    if args.protocols_dir is None and args.database_path:
         args.protocols_dir = os.path.join(args.database_path, "ASVspoof2019_LA_cm_protocols")
 
     rawboost = dict(nBands=5, minF=20, maxF=8000, minBW=100, maxBW=1000, minCoeff=10,
@@ -228,25 +248,59 @@ def main():
     if args.no_augment:
         log("Augmentation de l'entraînement : désactivée (le dev augmenté reste calculé)")
 
-    proto = Path(args.protocols_dir)
-    lab_tr, ids_tr = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.train.trn.txt"), is_train=True)
-    lab_dev, ids_dev = genSpoof_list(str(proto / "ASVspoof2019.LA.cm.dev.trl.txt"))
+    def asv19(split, proto_name, is_train):
+        lab, ids = genSpoof_list(str(Path(args.protocols_dir) / proto_name), is_train=is_train)
+        d = Path(args.database_path) / f"ASVspoof2019_LA_{split}" / "flac"
+        return list(ids), dict(lab), {u: str(d / f"{u}.flac") for u in ids}
+
+    def from_csv(path, exclude=frozenset()):
+        ids, lab, paths = [], {}, {}
+        with open(path) as f:
+            for row in csv.DictReader(f):
+                if row.get("speaker") in exclude:
+                    continue
+                u = row["file"]
+                ids.append(u)
+                lab[u] = int(row["label"])
+                paths[u] = os.path.join(args.audio_root, row["path"])
+        return ids, lab, paths
+
+    if args.train_csv:
+        exclude = frozenset()
+        if args.exclude_speakers:
+            exclude = frozenset(l.strip() for l in open(args.exclude_speakers) if l.strip())
+            log(f"Locuteurs exclus du train : {len(exclude)} ({args.exclude_speakers})")
+        ids_tr, lab_tr, paths_tr = from_csv(args.train_csv, exclude)
+        if args.mix_asv19:
+            i2, l2, p2 = asv19("train", "ASVspoof2019.LA.cm.train.trn.txt", True)
+            ids_tr += i2; lab_tr.update(l2); paths_tr.update(p2)
+        ids_dev, lab_dev, paths_dev = from_csv(args.dev_csv)
+        src = "CSV " + Path(args.train_csv).name + (" + ASVspoof 2019 train" if args.mix_asv19 else "") \
+              + f", dev {Path(args.dev_csv).name}"
+    else:
+        ids_tr, lab_tr, paths_tr = asv19("train", "ASVspoof2019.LA.cm.train.trn.txt", True)
+        ids_dev, lab_dev, paths_dev = asv19("dev", "ASVspoof2019.LA.cm.dev.trl.txt", False)
+        src = "ASVspoof 2019 LA train, dev 2019 LA"
+    n_bona = sum(lab_tr[u] == 1 for u in ids_tr)
+    log(f"Données : {src}  ({len(ids_tr)} extraits d'entraînement, dont {n_bona} authentiques)")
+
     vad_bounds = None
     if args.vad:
-        vad_bounds = json.loads(Path(args.vad).read_text())["bounds"]
-        missing = [u for u in list(ids_tr) + list(ids_dev) if u not in vad_bounds]
+        vad_bounds = {}
+        for v in args.vad:
+            vad_bounds.update(json.loads(Path(v).read_text())["bounds"])
+        missing = [u for u in ids_tr + ids_dev if u not in vad_bounds]
         if missing:
             raise SystemExit(f"--vad : {len(missing)} extraits sans bornes (ex. {missing[0]}) ; "
                              "relancer vad_bounds.py sur train et dev")
-        log(f"Silences de début et de fin retirés (train et dev) : {args.vad}")
-    base = Path(args.database_path)
-    train_set = AugmentedASVspoof(args, ids_tr, lab_tr, str(base / "ASVspoof2019_LA_train"),
-                                  args.algo, None if args.no_augment else augment,
-                                  vad_bounds=vad_bounds)
-    dev_dir = str(base / "ASVspoof2019_LA_dev")
-    dev_clean = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, None, vad_bounds=vad_bounds)
-    dev_aug = AugmentedASVspoof(args, ids_dev, lab_dev, dev_dir, 0, augment, fixed_seed=10_000,
-                                vad_bounds=vad_bounds) \
+        log(f"Silences de début et de fin retirés (train et dev) : {', '.join(args.vad)}")
+    train_set = AugmentedASVspoof(args, ids_tr, lab_tr, "", args.algo,
+                                  None if args.no_augment else augment,
+                                  vad_bounds=vad_bounds, paths=paths_tr)
+    dev_clean = AugmentedASVspoof(args, ids_dev, lab_dev, "", 0, None,
+                                  vad_bounds=vad_bounds, paths=paths_dev)
+    dev_aug = AugmentedASVspoof(args, ids_dev, lab_dev, "", 0, augment, fixed_seed=10_000,
+                                vad_bounds=vad_bounds, paths=paths_dev) \
         if augment is not None else None
     rng = random.Random(args.seed)
     if args.max_train:

@@ -13,6 +13,7 @@ Exemple :
   python scripts/vad_bounds.py --database_path data/LA --out data/vad_asv19.json
 """
 import argparse
+import csv
 import json
 import os
 import time
@@ -62,6 +63,16 @@ def read_protocol(path, audio_dir):
     return items, labels
 
 
+def read_csv_list(path, audio_root):
+    # subset_*.csv de spoofceleb_select.py : file, label (1 = authentique), path relatif à audio_root
+    items, labels = [], {}
+    with open(path) as f:
+        for row in csv.DictReader(f):
+            items.append((row["file"], os.path.join(audio_root, row["path"])))
+            labels[row["file"]] = int(row["label"])
+    return items, labels
+
+
 def summarize(name, bounds, labels):
     print(f"\n{name}")
     print(f"{'Classe':<12} {'n':>6} {'début méd.':>11} {'début moy.':>11} {'fin méd.':>9} {'fin moy.':>9} {'sans parole':>12}")
@@ -85,7 +96,10 @@ def summarize(name, bounds, labels):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--database_path", required=True, help="dossier LA (ASVspoof2019_LA_train/, _dev/, protocoles)")
+    p.add_argument("--database_path", default=None, help="dossier LA (ASVspoof2019_LA_train/, _dev/, protocoles)")
+    p.add_argument("--csv", nargs="+", default=None,
+                   help="à la place d'ASVspoof : listes CSV (subset_*.csv de SpoofCeleb)")
+    p.add_argument("--audio_root", default=None, help="avec --csv : dossier auquel la colonne path est relative")
     p.add_argument("--out", default="data/vad_asv19.json")
     p.add_argument("--speech_pad_ms", type=int, default=0, help="speech_pad_ms de Silero")
     p.add_argument("--pad_ms", type=int, default=0, help="marge gardée avant et après la parole")
@@ -95,14 +109,21 @@ def main():
     p.add_argument("--limit", type=int, default=0, help="essai : N premiers extraits de chaque partition")
     a = p.parse_args()
 
-    base = Path(a.database_path)
-    proto = base / "ASVspoof2019_LA_cm_protocols"
+    if a.csv:
+        if not a.audio_root:
+            p.error("--csv demande --audio_root")
+        parts = {Path(c).stem: read_csv_list(c, a.audio_root) for c in a.csv}
+    elif not a.database_path:
+        p.error("--database_path ou --csv est requis")
+    base = Path(a.database_path) if a.database_path else None
+    proto = base / "ASVspoof2019_LA_cm_protocols" if base else None
     protocols = {
         "train": ("ASVspoof2019.LA.cm.train.trn.txt", "ASVspoof2019_LA_train"),
         "dev": ("ASVspoof2019.LA.cm.dev.trl.txt", "ASVspoof2019_LA_dev"),
         "eval": ("ASVspoof2019.LA.cm.eval.trl.txt", "ASVspoof2019_LA_eval"),
     }
-    parts = {k: read_protocol(proto / protocols[k][0], base / protocols[k][1] / "flac") for k in a.parts}
+    if not a.csv:
+        parts = {k: read_protocol(proto / protocols[k][0], base / protocols[k][1] / "flac") for k in a.parts}
     if a.limit:
         # essai : tirage fixe dans tout le protocole, pour avoir les deux classes
         # (le protocole liste souvent les authentiques d'abord)
