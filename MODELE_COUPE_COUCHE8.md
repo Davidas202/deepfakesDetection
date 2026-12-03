@@ -1,6 +1,6 @@
 # Modèle coupé à la couche 8 (étape 9)
 
-Ce modèle reprend le détecteur XLS-R + AASIST de Tak (`Best_LA_model_for_DF.pth`), coupé après la couche 8 de XLS-R. AASIST et les couches 9 à 24 sont remplacés par une moyenne dans le temps et une seule couche linéaire. Il a été fine-tuné sur ASVspoof 2019 LA train et 2 % de SpoofCeleb train (liste C2 de l'étape 7), avec les mêmes réglages que le run C2.
+Ce modèle reprend le détecteur XLS-R + AASIST de Tak (`Best_LA_model_for_DF.pth`, utilisé comme point de départ de l'entraînement), coupé après la couche 8 de XLS-R. AASIST et les couches 9 à 24 sont remplacés par une moyenne dans le temps et une seule couche linéaire. Il a été fine-tuné sur ASVspoof 2019 LA train et 2 % de SpoofCeleb train (liste C2 de l'étape 7), avec les mêmes réglages que le run C2.
 
 ## Résultats (EER en %)
 
@@ -14,12 +14,9 @@ ML-ITW diagnostic compte 17 050 extraits et 110 locuteurs. L'intervalle de confi
 
 ## Fichiers à télécharger
 
-| Fichier | Rôle | Lien |
-| --- | --- | --- |
-| `retenu.pth` | Poids du modèle coupé (couches 1 à 8 et tête, 116 M de paramètres) | LIEN_DRIVE_RETENU |
-| `Best_LA_model_for_DF.pth` | Modèle de Tak, qui sert à construire l'architecture avant de charger `retenu.pth` | LIEN_DRIVE_TAK |
+Un seul fichier de poids est nécessaire, `retenu.pth` ([lien Drive](LIEN_DRIVE_RETENU)). Il contient tous les poids du modèle coupé, du front-end convolutif à la tête (116 M de paramètres). Le modèle de Tak n'est pas nécessaire.
 
-Il faut aussi le dépôt de Tak et le XLS-R pré-entraîné.
+Il faut aussi le dépôt de Tak, qui fournit l'architecture, et le XLS-R pré-entraîné, que son code lit pour construire le modèle.
 
 ```bash
 git clone https://github.com/TakHemlata/SSL_Anti-spoofing.git
@@ -39,7 +36,7 @@ import sys, torch
 sys.path[:0] = ["analysis", "scripts", "SSL_Anti-spoofing"]
 from truncated_model import load_truncated
 
-model = load_truncated("SSL_Anti-spoofing", "Best_LA_model_for_DF.pth", "retenu.pth", layers=8, device="cuda")
+model = load_truncated("SSL_Anti-spoofing", "retenu.pth", layers=8, device="cuda")
 ```
 
 ## Scorer un fichier audio
