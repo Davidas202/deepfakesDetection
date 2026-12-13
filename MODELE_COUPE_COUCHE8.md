@@ -34,9 +34,9 @@ Depuis la racine de ce dépôt, avec `analysis/` et `scripts/` dans le chemin.
 ```python
 import sys, torch
 sys.path[:0] = ["analysis", "scripts", "SSL_Anti-spoofing"]
-from truncated_model import load_truncated
+from truncated_model import load_run
 
-model = load_truncated("SSL_Anti-spoofing", "retenu.pth", layers=8, device="cuda")
+model = load_run("SSL_Anti-spoofing", "retenu.pth", device="cuda")
 ```
 
 ## Scorer un fichier audio
