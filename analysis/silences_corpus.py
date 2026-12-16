@@ -4,7 +4,7 @@ Reads the per-clip measures of the corpus analysis (E3_acoustique/mesures_par_ex
 written by corpus_acoustics.py with the rule of acoustic_inventory.py: 25 ms frames, 10 ms hop,
 a frame is silent when it is more than 35 dB below the loudest frame of the clip) and writes
 
-  RESULTATS_SILENCES.md                      summary tables (French), at the repository root
+  resultats/papier/03_silences_par_corpus.md summary tables (French)
   <output>/silences_par_corpus.csv           per corpus and class
   <output>/silences_asvspoof_par_attaque.csv ASVspoof 2019 LA train, per attack
 
@@ -61,7 +61,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--measures", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--summary", type=Path, default=Path("RESULTATS_SILENCES.md"))
+    parser.add_argument("--summary", type=Path, default=Path("resultats/papier/03_silences_par_corpus.md"))
     arguments = parser.parse_args()
 
     clips = pd.read_parquet(arguments.measures)
@@ -96,7 +96,7 @@ def main() -> None:
         "  temps avant la première trame de parole ; silence de fin = temps après la dernière.",
         "- Échantillon : tous les vrais d'ASVspoof 2019 LA train, 500 faux par attaque, et 3 000 vrais et 3 000 faux",
         "  pour chacun des trois autres corpus (ML-ITW : partie diagnostic seulement).",
-        "- Ces chiffres diffèrent de ceux de RESULTATS_SANS_SILENCES.md, mesurés avec Silero VAD (autre méthode) :",
+        "- Ces chiffres diffèrent de ceux de resultats/explorations/paires_miroir_sans_silences.md, mesurés avec Silero VAD (autre méthode) :",
         "  ne pas mélanger les deux.",
         "",
         "## Silence au début de l'extrait, par corpus et par classe",

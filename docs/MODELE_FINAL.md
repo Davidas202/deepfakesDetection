@@ -2,7 +2,7 @@
 
 C'est le modèle retenu pour le papier. Il garde le front-end convolutif et les couches 1 à 8 de XLS-R du détecteur de Tak (`Best_LA_model_for_DF.pth`, point de départ de l'entraînement). AASIST et les couches 9 à 24 sont remplacés par une moyenne dans le temps de la sortie de la couche 8, suivie d'une tête comité, soit 25 petits MLP (une couche cachée de 256 unités) placés côte à côte, dont on moyenne les probabilités.
 
-Il remplace `coupe8_C2` (branche `etape9-modele-coupe`, tête linéaire). Il gagne environ 4 points sur ML-ITW diagnostic et 2 points sur In-the-Wild.
+Il remplace `coupe8_C2` (étape 9, tête linéaire). Il gagne environ 4 points sur ML-ITW diagnostic et 2 points sur In-the-Wild.
 
 ## Comment il a été obtenu
 
@@ -18,7 +18,7 @@ Il remplace `coupe8_C2` (branche `etape9-modele-coupe`, tête linéaire). Il gag
 | `coupe8_C2` (tête linéaire) | 26,1 | 28,0 | 25,4 | 6,9 | 1,0 | 1,0 |
 | **`c8_mlp_temoin`** | **21,8** | **20,7** | **22,4** | **5,1** | 1,1 | 0,4 |
 
-ML-ITW diagnostic compte 17 050 extraits et 110 locuteurs. L'intervalle de confiance à 95 % de `c8_mlp_temoin` (bootstrap sur les locuteurs) va de 17,0 à 27,4 %. **La partie finale d'ML-ITW n'a pas encore été utilisée.** Elle est réservée à une seule évaluation, à la fin.
+ML-ITW diagnostic compte 17 050 extraits et 110 locuteurs. L'intervalle de confiance à 95 % de `c8_mlp_temoin` (bootstrap sur les locuteurs) va de 17,0 à 27,4 %. **Ce modèle n'a pas été évalué sur la partie finale d'ML-ITW.** Seuls les runs T et C1 de l'étape 7 l'ont été ([rapport](../resultats/papier/etape07_partie_finale.md)).
 
 ## Fichiers à télécharger
 
@@ -85,11 +85,11 @@ Le script ne tranche pas, il renvoie un score. Le seuil appris en labo transfèr
 
 ## Mises en garde
 
-- **Ne pas entraîner ni régler sur ML-ITW ou In-the-Wild.** Ce sont nos jeux de test. La partie finale d'ML-ITW doit rester intacte.
+- **Ne pas entraîner ni régler sur ML-ITW ou In-the-Wild.** Ce sont nos jeux de test. La partie finale d'ML-ITW n'a servi à aucun choix.
 - **Un seul run.** Entre deux graines de `coupe8_C2`, l'écart était de 1,4 point sur ML-ITW. Un run proche (`c8_mlp_f5c2x10`, mêmes réglages avec des clones F5-TTS en plus) donne 21,4 %, ce qui va dans le même sens.
 - **Les 4 premières secondes seulement.** Le score d'un long enregistrement ne regarde que son début.
 - **Augmentations de David.** Les mettre à la place de RawBoost pendant ce fine-tuning a nui sur ML-ITW (28,5 % contre 21,8 %). Ce modèle utilise RawBoost.
 
 ## Réentraîner
 
-Le chargement et la notation ne demandent que `analysis/truncated_model.py`, `analysis/score_audio.py` et `scripts/eval_eer.py`. Le réentraînement passe par `analysis/truncated_model.py train`, qui reprend `scripts/train_mirror.py` dans sa version de l'étape 7 (options `--extra-list`, `--selection-list`), pas encore sur `main`, avec en plus `--start-weights` (réseau de `coupe8_C2`), `--committee-heads-file` et `--committee-names` (la tête comité de départ). La commande exacte est dans le notebook Colab de l'étape 14, sur le Drive.
+Le chargement et la notation ne demandent que `analysis/truncated_model.py`, `analysis/score_audio.py` et `scripts/eval_eer.py`. Le réentraînement passe par `analysis/truncated_model.py train`, qui reprend `scripts/train_mirror.py` (options `--extra-list`, `--selection-list`), avec en plus `--start-weights` (réseau de `coupe8_C2`), `--committee-heads-file` et `--committee-names` (la tête comité de départ). La commande exacte est dans le carnet [`etape14_augmentation_colab.ipynb`](../notebooks/papier/etape14_augmentation_colab.ipynb).

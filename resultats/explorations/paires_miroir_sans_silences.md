@@ -1,10 +1,10 @@
 # Résultats — paires miroir sans silences
 
-Même essai que [`RESULTATS_PAIRES_MIROIR.md`](RESULTATS_PAIRES_MIROIR.md) (ASVspoof 2019 LA + paires miroir F5-TTS, mêmes réglages), avec **une seule différence : les silences de début et de fin sont retirés de tous les extraits**, et pas seulement des paires.
+Même essai que [le rapport 02](../papier/02_paires_miroir_asvspoof.md) (ASVspoof 2019 LA + paires miroir F5-TTS, mêmes réglages), avec **une seule différence : les silences de début et de fin sont retirés de tous les extraits**, et pas seulement des paires.
 
 ## Question
 
-La piste B ([`RESULTATS.md`](RESULTATS.md)) a montré que découper In-the-Wild par VAD fait rejeter 63 à 90 % des vraies voix : le modèle s'appuie sur les longs silences des vraies voix d'ASVspoof 2019, absents d'ML-ITW. Dans l'essai précédent, les paires étaient déjà découpées, mais les 25 380 extraits d'ASVspoof (environ 90 % du corpus) gardaient leurs silences, donc le raccourci restait. Une fois le raccourci retiré partout, le fine-tuning avec les paires améliore-t-il ML-ITW ?
+La piste B ([rapport 00](../papier/00_depart_augmentation_spoofceleb.md)) a montré que découper In-the-Wild par VAD fait rejeter 63 à 90 % des vraies voix : le modèle s'appuie sur les longs silences des vraies voix d'ASVspoof 2019, absents d'ML-ITW. Dans l'essai précédent, les paires étaient déjà découpées, mais les 25 380 extraits d'ASVspoof (environ 90 % du corpus) gardaient leurs silences, donc le raccourci restait. Une fois le raccourci retiré partout, le fine-tuning avec les paires améliore-t-il ML-ITW ?
 
 ## Découpage
 
@@ -41,7 +41,7 @@ Contrôle sur 600 extraits du train d'ASVspoof, avec la règle de silence de `an
 
 ## Entraînement
 
-Mêmes réglages que `runs/mirror` (voir `RESULTATS_PAIRES_MIROIR.md`), seules les données changent :
+Mêmes réglages que `runs/mirror` (voir le rapport 02), seules les données changent :
 
 | Réglage | Paires miroir | Paires miroir sans silences |
 |---|---|---|
@@ -57,14 +57,15 @@ Mêmes réglages que `runs/mirror` (voir `RESULTATS_PAIRES_MIROIR.md`), seules l
 
 Valeurs en **EER (%) / AUC (%)**. Corpus tels que distribués (le chiffre qui compte), puis découpés (contrôle).
 
-| Corpus | Étape 1 | Paires miroir (époque 0) | Paires miroir sans silences (époque N) |
+| Corpus | Étape 1 | Paires miroir (époque 0) | Paires miroir sans silences (époque 2) |
 |---|---|---|---|
-| ML-ITW complet | 43,59 / 58,37 | À COMPLÉTER | À COMPLÉTER |
-| ML-ITW anglais | 43,30 / 58,40 | 46,92 / 54,92 | À COMPLÉTER |
-| ML-ITW autres langues | — | À COMPLÉTER | À COMPLÉTER |
-| In-the-Wild | 10,48 / 95,54 | À COMPLÉTER | À COMPLÉTER |
-| ML-ITW découpé | — | À COMPLÉTER | À COMPLÉTER |
-| Paires miroir eval découpées | — | À COMPLÉTER | À COMPLÉTER |
+| ML-ITW complet | 43,59 / 58,37 | 41,92 / 60,48 | 42,12 / 59,82 |
+| ML-ITW anglais | 43,30 / 58,40 | 44,44 / 57,33 | non mesuré |
+| In-the-Wild | 10,48 / 95,54 | 9,85 / 96,48 | 13,45 / 94,05 |
+
+L'époque 2 a le plus bas EER sur les paires dev découpées (0,17 %). Le run a tourné sur Colab en fp16, celui avec silences sur ICE en bf16. Carnet [`paires_miroir_sans_silences_colab.ipynb`](../../notebooks/explorations/paires_miroir_sans_silences_colab.ipynb).
+
+Retirer les silences partout ne change presque rien sur ML-ITW (+0,2 point) et fait perdre 3,6 points sur In-the-Wild par rapport au run avec silences.
 
 ## Limites
 

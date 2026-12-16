@@ -2,7 +2,7 @@
 
 Scripts d'analyse, sans entraînement du réseau, pour comprendre pourquoi XLS-R + AASIST
 (`Best_LA_model_for_DF.pth`, Tak et coll., 2022) passe de 0,15 % d'EER sur ASVspoof 2019 LA
-à environ 43 % sur ML-ITW. Résultats chiffrés : [`RESULTATS_DIAGNOSTIC.md`](../RESULTATS_DIAGNOSTIC.md).
+à environ 43 % sur ML-ITW. Résultats chiffrés : [`resultats/papier/01_diagnostic_mlitw.md`](../resultats/papier/01_diagnostic_mlitw.md).
 
 Le chargement du modèle, le prétraitement (16 kHz, 64 600 échantillons, répétés si plus court)
 et le score (`out[:, 1]`, élevé = authentique) sont importés de `scripts/eval_eer.py`.
@@ -57,7 +57,7 @@ Tout ce qui suit va dans `outputs/analyse_diagnostic/`, ignoré par git.
 
 ### Sur ICE
 
-L'environnement de `INSTALL_PLATEFORME.md` (branche `david`) a déjà fairseq, torch et le checkpoint.
+L'environnement de [`docs/INSTALL_PLATEFORME.md`](../docs/INSTALL_PLATEFORME.md) a déjà fairseq, torch et le checkpoint.
 Il manque seulement :
 
 ```bash
@@ -154,6 +154,10 @@ Dans `outputs/analyse_diagnostic/` : `resume.md` (chiffres, intervalles à 95 % 
 effectifs, cases de moins de 100 extraits par classe signalées), puis un dossier par analyse avec les tableaux
 en CSV et les figures en PNG (`A3_eer/`, `A4_acoustique/`, `C2_pca_tsne/`, `C3_sondes/`, `C4_groupes/`).
 
+## Autres étapes
+
+Les scripts des étapes 2 à 25 sont reliés à leurs carnets et à leurs rapports dans le [README principal](../README.md#du-papier-au-code) et dans [`resultats/README.md`](../resultats/README.md).
+
 ## Étape 19, tests sur le modèle final
 
 Modèle final : `c8_mlp_temoin` (étape 14), réseau de Tak coupé après la couche 8 de XLS-R, tête comité de MLP.
@@ -185,4 +189,4 @@ $P analysis/etape19_langue.py probes --out <dossier> --limit 6 --n-boot 20 --cli
     --platforms <mlitw_plateformes.csv> --representation tak=<plongements/diagnostic> --jobs 8
 ```
 
-Rapports : `resume/190_interventions.md` (A), `resume/191_langue.md` (B), `resume/150_finale.md` (D).
+Rapports : `resume/190_interventions.md` (A), `resume/191_langue.md` (B), `resume/150_finale.md` (D). Les blocs A et B ont été exécutés, pas le bloc D.

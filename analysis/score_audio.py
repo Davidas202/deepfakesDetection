@@ -7,7 +7,7 @@ secondes, répétées si l'extrait est plus court). Le reste d'un extrait plus l
 
 Sortie (--out, CSV) : path, duree_s, logit (logit « vraie voix » de la tête, plus haut = plus probablement vrai),
 probabilite_vrai (sigmoïde du logit ; pour la tête comité, c'est la moyenne des probabilités de ses MLP), erreur (vide si
-le fichier a été noté). Aucun seuil n'est appliqué : voir MODELE_C8_MLP_TEMOIN.md, « Choisir un seuil ».
+le fichier a été noté). Aucun seuil n'est appliqué : voir docs/MODELE_FINAL.md, « Choisir un seuil ».
 Option --embeddings fichier.npz : la représentation de 1 024 nombres que reçoit la tête (sortie de la couche 8 moyennée
 dans le temps), clés path et l8, pour un méta-classifieur.
 

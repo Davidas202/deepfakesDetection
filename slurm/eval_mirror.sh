@@ -8,7 +8,7 @@
 #SBATCH --output=logs/%x_%j.out
 
 # Test suite of one checkpoint, the same as slurm/eval_aug.sh (branch david) so the
-# results go next to his in RESULTATS.md, plus the mirror pairs of the eval split.
+# results go next to his in resultats/papier/00_depart_augmentation_spoofceleb.md, plus the mirror pairs of the eval split.
 # Usage (from ~/deepfakesDetection): sbatch slurm/eval_mirror.sh runs/mirror/epoch_0.pth mirror
 # Needs data/LA, data/release_in_the_wild and ML-ITW (downloaded by eval_eer.py on first use,
 # run it once from a Jupyter terminal in case the GPU nodes have no Internet).

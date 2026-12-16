@@ -23,7 +23,7 @@ finale de l'encodeur, projection LL, AASIST et couche de sortie, avec ses poids)
 apprend au meme taux (--lr), sans --head-lr. --layers 24 avec une sonde l24 (--heads-file, --head-name l24_scl025) donne
 la case "24 couches + lineaire". load_truncated lit le nombre de couches et la presence d'AASIST dans retenu.pth.
 
-Utilisation (MODELE_C8_MLP_TEMOIN.md). load_run(depot_de_Tak, retenu.pth) recharge le modele d'un run a partir de son
+Utilisation (docs/MODELE_FINAL.md). load_run(depot_de_Tak, retenu.pth) recharge le modele d'un run a partir de son
 seul retenu.pth (les poids de Tak ne sont pas necessaires) ; analysis/score_audio.py note des fichiers audio avec.
 """
 from __future__ import annotations

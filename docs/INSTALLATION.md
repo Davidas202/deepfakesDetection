@@ -1,6 +1,6 @@
-# Détection de deepfakes audio en conditions réelles
+# Installation et évaluation du modèle de départ
 
-Projet IFT-7030 (Université Laval)
+Toutes les commandes se lancent depuis la racine du dépôt.
 
 ## Installation (Linux ou WSL2)
 
@@ -20,7 +20,7 @@ et les dépendances, puis télécharge les poids : `xlsr2_300m.pt`, ainsi que `L
 Si `gdown` échoue (limite de Google Drive pour les gros fichiers), télécharger les deux fichiers `.pth`
 avec le navigateur depuis le [Drive des auteurs](https://drive.google.com/drive/folders/1c4ywztEVlYVijfwbGLl9OEa1SNtFKppB)
 et les placer dans `poids/`.
-Les poids et les données ne sont **pas** dans le dépôt (voir `.gitignore`).
+Les poids et les données ne sont **pas** dans le dépôt (voir `.gitignore` à la racine).
 
 ## Données
 
@@ -67,15 +67,4 @@ Ajouter `--limit 200` pour un test rapide.
 | ML-ITW (anglais) | 43,30 % / 58,40 | non rapporté |
 
 Valider d'abord ASVspoof 2019 : un EER proche de 50 % sur ML-ITW ne prouve pas que le code fonctionne.
-Tous les résultats (deux fichiers de poids, durées 1 et 2 s) et leur analyse sont dans [`RESULTATS.md`](RESULTATS.md).
-
-## Structure
-
-```
-scripts/eval_eer.py         évaluation EER / AUC (ASVspoof 2019, In-the-Wild, ML-ITW, durées 1/2/4 s)
-external/SSL_Anti-spoofing  code de Tak et al. (sous-module, non modifié)
-poids/                      poids téléchargés (non versionné)
-data/                       corpus (non versionné)
-scores/                     sorties des évaluations (non versionné)
-RESULTATS.md                résultats de l'étape 1
-```
+Tous les résultats (deux fichiers de poids, durées 1 et 2 s) et leur analyse sont dans [`resultats/papier/00_depart_augmentation_spoofceleb.md`](../resultats/papier/00_depart_augmentation_spoofceleb.md).

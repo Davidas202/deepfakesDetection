@@ -1,6 +1,6 @@
 # Résultats — Étape 2 · fine-tuning avec les paires miroir
 
-Modèle XLS-R + AASIST (Tak et al., 2022), même évaluation que l'étape 1 (`scripts/eval_eer.py`, 16 kHz, ~4 s). Valeurs en **EER (%) / AUC (%)**. Les chiffres de l'étape 1 et du témoin viennent de `RESULTATS.md` (branche `david`).
+Modèle XLS-R + AASIST (Tak et al., 2022), même évaluation que l'étape 1 (`scripts/eval_eer.py`, 16 kHz, ~4 s). Valeurs en **EER (%) / AUC (%)**. Les chiffres de l'étape 1 et du témoin viennent du [rapport 00](00_depart_augmentation_spoofceleb.md).
 
 ## Entraînement
 
@@ -30,27 +30,35 @@ Scripts `scripts/build_mirror_pairs.py`, `scripts/build_protocol.py`, `scripts/t
 
 | Corpus | Étape 1 | Témoin sans augmentation | Avec augmentation | Paires miroir |
 |---|---|---|---|---|
-| Paires miroir eval | À COMPLÉTER | — | — | À COMPLÉTER |
-| ASVspoof 2019 LA eval | 0,15 / 99,99 | 0,47 / 99,85 | 0,40 / 99,97 | À COMPLÉTER |
-| In-the-Wild | 10,48 / 95,54 | 12,63 / 93,26 | 7,93 / 97,17 | À COMPLÉTER |
-| ML-ITW complet | 43,59 / 58,37 | 44,69 / 59,05 | 46,07 / 57,66 | À COMPLÉTER |
-| ML-ITW anglais (6 931 / 1 598) | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 | **46,92 / 54,92** |
+| Paires miroir eval | non mesuré | — | — | 0,15 / 99,99 |
+| ASVspoof 2019 LA eval | 0,15 / 99,99 | 0,47 / 99,85 | 0,40 / 99,97 | 0,78 / 99,92 |
+| In-the-Wild | 10,48 / 95,54 | 12,63 / 93,26 | 7,93 / 97,17 | 9,85 / 96,48 |
+| ML-ITW complet | 43,59 / 58,37 | 44,69 / 59,05 | 46,07 / 57,66 | **41,92 / 60,48** |
+| ML-ITW anglais (6 931 / 1 598) | 43,30 / 58,40 | 42,10 / 59,67 | 43,98 / 59,83 | 44,44 / 57,33 |
+| ML-ITW anglais, 2 s | 48,07 / 52,52 | — | — | 46,92 / 54,92 |
+| ML-ITW anglais, 1 s | 50,67 / 48,72 | — | — | 47,74 / 52,19 |
 
 ## Analyse des erreurs sur ML-ITW
 
 Scores par extrait avec plateforme, langue, locuteur et durée (`eval_eer.py --out`), puis `scripts/analyze_errors.py`. Lancement `sbatch slurm/analyze_mlitw.sh runs/mirror/epoch_N.pth mirror english`. Tableaux complets dans `analyses/mirror_mlitw_english/analyse.md`.
 
-**À COMPLÉTER** après l'analyse.
+ML-ITW anglais, au seuil d'EER de chaque modèle. EER calculé dans chaque plateforme.
 
-- Type d'erreur qui augmente par rapport au départ (fausses alarmes sur les vraies voix ou faux négatifs).
-- Plateformes où l'EER global et l'EER par plateforme s'écartent (décalage des scores).
-- YouTube d'ML-ITW contre In-the-Wild.
-- Écoute des 30 pires erreurs dans chaque sens.
+| Plateforme | Vrais | Faux | EER départ (%) | EER paires miroir (%) |
+|---|---|---|---|---|
+| bilibili | 1 165 | 298 | 61,1 | 65,5 |
+| facebook | 687 | 195 | 59,4 | 62,8 |
+| rednote | 54 | 243 | 49,9 | 42,7 |
+| tiktok | 369 | 305 | 51,8 | 56,4 |
+| x | 454 | 335 | 38,4 | 34,6 |
+| youtube | 4 202 | 222 | 40,1 | 41,3 |
 
 ## Lecture
 
-- **ML-ITW anglais.** Les paires dégradent le modèle d'environ 3,6 points par rapport au départ et 4,8 points par rapport au témoin. Avec 1 598 extraits synthétiques, l'écart est modeste, et les réglages diffèrent du témoin (voir plus haut).
-- **Hypothèse.** Les paires apprennent à séparer les vraies voix de studio d'ASVspoof de leurs clones, avec les mêmes 20 locuteurs. Le modèle resserrerait ainsi sa définition du « vrai », et les vraies voix d'ML-ITW seraient plus souvent jugées fausses. L'analyse des erreurs doit le confirmer (hausse des fausses alarmes) ou l'infirmer.
+- **ML-ITW complet.** Les paires gagnent 1,7 point sur le départ et 2,8 points sur le témoin sans augmentation.
+- **ML-ITW anglais.** Elles perdent 1,1 point sur le départ et 2,3 points sur le témoin.
+- **In-the-Wild.** Elles gagnent 0,6 point sur le départ.
+- Ces écarts sont petits, sans intervalle de confiance, et les réglages diffèrent du témoin (voir plus haut).
 
 ## Reproduire
 
