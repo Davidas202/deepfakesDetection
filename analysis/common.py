@@ -46,6 +46,17 @@ MIN_CLIPS_PER_CLASS = 100  # below this, a cell is flagged as unreliable
 
 TRANSFORMER_LAYERS = [4, 8, 12, 16, 20, 24]
 REPRESENTATIONS = ["conv"] + [f"l{layer}" for layer in TRANSFORMER_LAYERS] + ["aasist"]
+# Representations the corpus comparison puts forward (and the only ones of its costliest analyses)
+KEY_REPRESENTATIONS = ["l8", "l24", "aasist"]
+
+# Corpus comparison (étapes 2 à 5): the four corpora, in display order
+ANALYSIS_CORPORA = ["asv19_train", "scl_train", "itw", "mlitw"]
+CORPUS_NAME = {"asv19_train": "ASVspoof", "scl_train": "SpoofCeleb", "itw": "In-the-Wild",
+               "mlitw": "ML-ITW", "asv19_eval": "ASVspoof eval"}
+# Generator family of each SpoofCeleb training attack (Jung et al., SpoofCeleb)
+SPOOFCELEB_FAMILY = {"A01": "VITS", "A02": "jetons", "A03": "jetons", "A04": "jetons",
+                     "A05": "GradTTS", "A06": "GradTTS", "A07": "GradTTS",
+                     "A08": "MatchaTTS", "A09": "MatchaTTS", "A10": "MatchaTTS"}
 
 
 
@@ -243,16 +254,20 @@ def read_waveform(
     return waveform.astype(np.float32), sample_rate, native_sample_rate
 
 
-# Fixed-length model input, exactly as eval_eer (no crop, eval_eer.pad).
-def model_input_waveform(path: str | Path) -> np.ndarray:
+# Fixed-length model input, exactly as eval_eer (no crop, eval_eer.pad). The optional transform, f(waveform),
+# changes the decoded 16 kHz audio before the crop / repeat (e.g. degrade_itw.niveau_rms, étape 13).
+def model_input_waveform(path: str | Path, transform: Callable[[np.ndarray], np.ndarray] | None = None) -> np.ndarray:
     waveform, _, _ = read_waveform(path, SAMPLE_RATE)
+    if transform is not None:
+        waveform = np.asarray(transform(waveform), dtype=np.float32)
     return eval_eer.pad(waveform)
 
 
 # torch Dataset over manifest rows: yields (waveform of 64 600 samples, row position).
 class ManifestAudioDataset:
-    def __init__(self, paths: Iterable[str]) -> None:
+    def __init__(self, paths: Iterable[str], transform: Callable[[np.ndarray], np.ndarray] | None = None) -> None:
         self.paths = list(paths)
+        self.transform = transform
 
     def __len__(self) -> int:
         return len(self.paths)
@@ -260,14 +275,15 @@ class ManifestAudioDataset:
     def __getitem__(self, position: int) -> tuple[torch.Tensor, int]:
         import torch
 
-        return torch.tensor(model_input_waveform(self.paths[position]), dtype=torch.float32), position
+        return torch.tensor(model_input_waveform(self.paths[position], self.transform), dtype=torch.float32), position
 
 
-def make_audio_loader(paths: Iterable[str], batch_size: int, worker_count: int) -> DataLoader:
+def make_audio_loader(paths: Iterable[str], batch_size: int, worker_count: int,
+                      transform: Callable[[np.ndarray], np.ndarray] | None = None) -> DataLoader:
     from torch.utils.data import DataLoader
 
     # fork-safe enough: the HF dataset is memory-mapped and reopened lazily in each worker
-    return DataLoader(ManifestAudioDataset(paths), batch_size=batch_size, shuffle=False,
+    return DataLoader(ManifestAudioDataset(paths, transform), batch_size=batch_size, shuffle=False,
                       num_workers=worker_count, persistent_workers=False)
 
 
@@ -411,6 +427,28 @@ def embedding_subset(manifest: pd.DataFrame, max_per_class: int, seed: int) -> p
     return pd.concat(subsets).sort_values("uid").reset_index(drop=True)
 
 
+# Speaker identifier unique across corpora (two corpora may reuse a speaker name), for grouped folds
+# and bootstraps that mix corpora.
+def corpus_speaker(frame: pd.DataFrame) -> pd.Series:
+    return frame.corpus.astype(str) + ":" + frame.speaker.astype(str)
+
+
+# Runs function(item) for every item, in parallel processes (joblib), keeping the order.
+def parallel_map(function: Callable[[Any], Any], items: Sequence[Any], job_count: int) -> list[Any]:
+    if job_count <= 1 or len(items) <= 1:
+        return [function(item) for item in items]
+    from joblib import Parallel, delayed
+
+    return Parallel(n_jobs=job_count)(delayed(function)(item) for item in items)
+
+
+# List of uids from a .parquet or .csv file with a "uid" column.
+def read_uid_list(path: Path | str) -> list[str]:
+    path = Path(path)
+    frame = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
+    return frame.uid.astype(str).tolist()
+
+
 # Threshold at the EER of ASVspoof 2019 LA eval (clips scored by score.py).
 def asvspoof_eer_threshold(manifest: pd.DataFrame) -> float:
     asvspoof_eval = manifest[(manifest.corpus == "asv19_eval")
@@ -428,9 +466,12 @@ CATEGORICAL_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#0
 OTHER_COLOR = "#6f6e69"
 CLASS_COLOR = {1: CATEGORICAL_COLORS[0], 0: CATEGORICAL_COLORS[1]}
 CLASS_NAME = {1: "vrai", 0: "faux"}
+CLASS_NAME_PLURAL = {1: "vrais", 0: "faux"}
 
 
 def setup_matplotlib() -> ModuleType:
+    # Notebooks export MPLBACKEND=module://matplotlib_inline..., which this environment lacks.
+    os.environ["MPLBACKEND"] = "Agg"
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as pyplot

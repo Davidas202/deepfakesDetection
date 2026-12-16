@@ -10,6 +10,16 @@ Per clip (audio at 16 kHz, the model's rate; ML-ITW is distributed at 16 kHz):
                    no reference noise is available, so this is a dynamic-range proxy
 Long-term average spectrum (STFT 512 points, power normalised to 1 per clip) per corpus and class.
 
+Version 2 (measure_clip_v2, cache "acoustique_v2", used by corpus_acoustics.py) adds:
+  crete_dbfs        peak level
+  facteur_crete_db  peak minus RMS level
+  duree_parole_s    from the first to the last voiced frame (same silence rule)
+  part_energie_4k   share of the long-term spectral power above 4 kHz
+  coupure_haute_hz  highest frequency whose long-term power is within 60 dB of the spectrum maximum
+  trous_spectraux   share of the time-frequency cells of voiced frames more than 60 dB below the
+                    loudest cell of their frame
+A4 itself is unchanged and keeps its own cache.
+
 Clips: every diagnostic ML-ITW clip, and for the other corpora at most --max-per-class clips per
 class (ASVspoof stratified by attack). Results are cached per clip and the run resumes.
 For ML-ITW, each measure alone is used as a bona fide / spoof score: an AUC far from 50 %
@@ -42,6 +52,12 @@ HOP_LENGTH = 160  # 10 ms at 16 kHz
 SILENCE_THRESHOLD_DB = 35.0
 FREQUENCY_BIN_COUNT = FFT_SIZE // 2 + 1
 SPECTRUM_COLUMNS = [f"ltas_{frequency_bin}" for frequency_bin in range(FREQUENCY_BIN_COUNT)]
+
+ACOUSTIC_FEATURES_V2 = ACOUSTIC_FEATURES + ["crete_dbfs", "facteur_crete_db", "duree_parole_s", "part_energie_4k",
+                                            "coupure_haute_hz", "trous_spectraux"]
+CUTOFF_RANGE_DB = 60.0
+SPECTRAL_HOLE_DEPTH_DB = 60.0
+HIGH_BAND_START_HZ = 4000.0
 
 
 
@@ -86,6 +102,45 @@ def measure_clip(item: tuple[str, str]) -> tuple[dict[str, Any], np.ndarray]:
     return measures, (long_term_spectrum / total_power).astype(np.float32)
 
 
+# Version 2: the A4 measures plus peak, crest factor, speech span, high-band share, high cutoff and
+# spectral holes (see the module docstring). Same item and return value as measure_clip.
+def measure_clip_v2(item: tuple[str, str]) -> tuple[dict[str, Any], np.ndarray]:
+    import librosa
+
+    measures, normalised_spectrum = measure_clip(item)
+    uid, path = item
+    waveform, sample_rate, _ = common.read_waveform(path, common.SAMPLE_RATE)
+    if len(waveform) < WINDOW_LENGTH:
+        waveform = np.pad(waveform, (0, WINDOW_LENGTH - len(waveform)))
+
+    frames = librosa.util.frame(np.pad(waveform, (0, HOP_LENGTH)), frame_length=WINDOW_LENGTH, hop_length=HOP_LENGTH)
+    frame_energy_db = 10 * np.log10(np.mean(frames ** 2, axis=0) + 1e-12)
+    is_voiced = frame_energy_db >= frame_energy_db.max() - SILENCE_THRESHOLD_DB
+    first_voiced_frame = np.argmax(is_voiced)
+    last_voiced_frame = len(is_voiced) - 1 - np.argmax(is_voiced[::-1])
+
+    frequencies = np.linspace(0, sample_rate / 2, FREQUENCY_BIN_COUNT)
+    spectrum_db = 10 * np.log10(normalised_spectrum.astype(np.float64) + 1e-20)
+    within_range = np.flatnonzero(spectrum_db >= spectrum_db.max() - CUTOFF_RANGE_DB)
+
+    power_spectrogram = np.abs(librosa.stft(waveform, n_fft=FFT_SIZE, hop_length=HOP_LENGTH,
+                                            win_length=WINDOW_LENGTH)) ** 2
+    voiced_columns = power_spectrogram[:, :len(is_voiced)][:, is_voiced[:power_spectrogram.shape[1]]]
+    cell_db = 10 * np.log10(voiced_columns + 1e-20)
+    is_hole = cell_db < cell_db.max(axis=0, keepdims=True) - SPECTRAL_HOLE_DEPTH_DB
+
+    peak_dbfs = float(20 * np.log10(np.abs(waveform).max() + 1e-12))
+    measures.update({
+        "crete_dbfs": peak_dbfs,
+        "facteur_crete_db": peak_dbfs - measures["rms_dbfs"],
+        "duree_parole_s": (last_voiced_frame - first_voiced_frame + 1) * HOP_LENGTH / sample_rate,
+        "part_energie_4k": float(normalised_spectrum[frequencies > HIGH_BAND_START_HZ].sum()),
+        "coupure_haute_hz": float(frequencies[within_range.max()]),
+        "trous_spectraux": float(is_hole.mean()) if is_hole.size else np.nan,
+    })
+    return measures, normalised_spectrum
+
+
 # Every diagnostic ML-ITW clip; for the other corpora, at most max_per_class clips per class.
 def select_clips(manifest: pd.DataFrame, max_per_class: int, seed: int) -> pd.DataFrame:
     selected = []
@@ -107,7 +162,8 @@ def save_measures_part(buffer: list[tuple[dict[str, Any], np.ndarray]], cache_fo
 
 
 # Measures the clips not cached yet (process pool), then returns every cached measure.
-def run_measures(clips: pd.DataFrame, cache_folder: Path, job_count: int, save_every: int) -> pd.DataFrame:
+def run_measures(clips: pd.DataFrame, cache_folder: Path, job_count: int, save_every: int,
+                 measure_function: Any = measure_clip) -> pd.DataFrame:
     cached_measures = common.read_cached_parts(cache_folder)
     cached_uids = set() if cached_measures is None else set(cached_measures.uid)
     clips_to_measure = clips[~clips.uid.isin(cached_uids)]
@@ -118,7 +174,7 @@ def run_measures(clips: pd.DataFrame, cache_folder: Path, job_count: int, save_e
         buffer: list[tuple[dict[str, Any], np.ndarray]] = []
 
         with get_context("spawn").Pool(job_count) as pool:
-            for result in tqdm(pool.imap(measure_clip, items, chunksize=16), total=len(items), desc="Acoustique"):
+            for result in tqdm(pool.imap(measure_function, items, chunksize=16), total=len(items), desc="Acoustique"):
                 buffer.append(result)
                 if len(buffer) >= save_every:
                     save_measures_part(buffer, cache_folder)

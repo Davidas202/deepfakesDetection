@@ -10,11 +10,14 @@ language, ASVspoof by attack type. Representations, each averaged over time:
 
 Writes <out>/C1_embeddings/<model>/index.parquet (uid + metadata, row order) and one <rep>.npy per
 representation, aligned on index.parquet. Batches are cached and the run resumes.
+--uids-file takes the clips from a list (any corpus, e.g. the samples of sample_corpus.py) instead of
+the C1 subset; --name changes the output folder (<out>/<name>/<model>/), so C1 is never overwritten.
 
 Example:
   python analysis/extract_embeddings.py --limit 50
   python analysis/extract_embeddings.py --model finetune
   python analysis/extract_embeddings.py --model pretrained
+  python analysis/extract_embeddings.py --uids-file <out>/E2_echantillons/analyse.parquet --name E4_plongements/analyse
 """
 from __future__ import annotations
 
@@ -31,6 +34,8 @@ import common
 
 
 INDEX_COLUMNS = ["uid", "corpus", "label", "speaker", "language", "platform", "attack", "duree_s", "partie"]
+# SpoofCeleb columns, kept in the index when the manifest has them (add_spoofceleb.py)
+OPTIONAL_INDEX_COLUMNS = ["video", "cle_segment", "seau", "locuteur_complet", "famille"]
 
 
 
@@ -138,10 +143,12 @@ def save_embedding_part(cache_folder: Path, part_number: int, buffer: dict[str, 
     temporary_path.rename(cache_folder / f"part_{part_number:05d}.npz")
 
 
-def extract_into_cache(clips_to_extract: pd.DataFrame, cache_folder: Path, arguments: argparse.Namespace) -> None:
+# transform (étape 13) is applied to each decoded waveform before the crop, e.g. the RMS level of degrade_itw.niveau_rms.
+def extract_into_cache(clips_to_extract: pd.DataFrame, cache_folder: Path, arguments: argparse.Namespace,
+                       transform: Callable[[np.ndarray], np.ndarray] | None = None) -> None:
     recorder, forward_batch, device = prepare_model(arguments)
     print("Appareil :", device)
-    loader = common.make_audio_loader(clips_to_extract.chemin.tolist(), arguments.batch, arguments.workers)
+    loader = common.make_audio_loader(clips_to_extract.chemin.tolist(), arguments.batch, arguments.workers, transform)
 
     buffer, buffered_clip_count = empty_buffer(), 0
     part_number = len(list(cache_folder.glob("part_*.npz")))
@@ -197,6 +204,8 @@ def main() -> None:
     parser.add_argument("--corpora", default="asv19_train,asv19_eval,itw,mlitw")
     parser.add_argument("--max-per-class", type=int, default=3000)
     parser.add_argument("--save-every", type=int, default=200)
+    parser.add_argument("--uids-file", default=None, help="liste d'extraits (.parquet ou .csv, colonne uid)")
+    parser.add_argument("--name", default="C1_embeddings", help="dossier de sortie dans <out>")
     arguments = parser.parse_args()
 
     common.seed_everything(arguments.seed)
@@ -204,10 +213,17 @@ def main() -> None:
 
     # ---- subset and its index
     manifest = common.load_manifest(arguments)
-    manifest = manifest[manifest.corpus.isin(arguments.corpora.split(","))]
-    subset = common.embedding_subset(manifest, arguments.max_per_class, arguments.seed)
-    output_directory = common.output_subdirectory(arguments, "C1_embeddings", arguments.model)
-    common.write_parquet(subset[INDEX_COLUMNS], output_directory / "index.parquet")
+    if arguments.uids_file:
+        wanted_uids = set(common.read_uid_list(arguments.uids_file))
+        subset = manifest[manifest.uid.isin(wanted_uids)].sort_values("uid").reset_index(drop=True)
+        if len(subset) != len(wanted_uids):
+            raise SystemExit(f"{len(wanted_uids) - len(subset)} extraits de la liste absents du manifeste")
+    else:
+        manifest = manifest[manifest.corpus.isin(arguments.corpora.split(","))]
+        subset = common.embedding_subset(manifest, arguments.max_per_class, arguments.seed)
+    output_directory = common.output_subdirectory(arguments, *Path(arguments.name).parts, arguments.model)
+    index_columns = INDEX_COLUMNS + [column for column in OPTIONAL_INDEX_COLUMNS if column in subset]
+    common.write_parquet(subset[index_columns], output_directory / "index.parquet")
     print(subset.groupby(["corpus", "label"]).size().unstack().to_string())
 
     # ---- extraction of the clips not cached yet
