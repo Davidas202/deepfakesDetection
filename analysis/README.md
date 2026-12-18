@@ -2,7 +2,7 @@
 
 Scripts d'analyse, sans entraînement du réseau, pour comprendre pourquoi XLS-R + AASIST
 (`Best_LA_model_for_DF.pth`, Tak et coll., 2022) passe de 0,15 % d'EER sur ASVspoof 2019 LA
-à environ 43 % sur ML-ITW. Résultats chiffrés : [`resultats/papier/01_diagnostic_mlitw.md`](../resultats/papier/01_diagnostic_mlitw.md).
+à environ 43 % sur ML-ITW. Résultats chiffrés : [`1_comprendre_mlitw/a_depart_ice/01_diagnostic_mlitw.md`](../1_comprendre_mlitw/a_depart_ice/01_diagnostic_mlitw.md).
 
 Le chargement du modèle, le prétraitement (16 kHz, 64 600 échantillons, répétés si plus court)
 et le score (`out[:, 1]`, élevé = authentique) sont importés de `scripts/eval_eer.py`.
@@ -156,7 +156,7 @@ en CSV et les figures en PNG (`A3_eer/`, `A4_acoustique/`, `C2_pca_tsne/`, `C3_s
 
 ## Autres étapes
 
-Les scripts des étapes 2 à 25 sont reliés à leurs carnets et à leurs rapports dans le [README principal](../README.md#du-papier-au-code) et dans [`resultats/README.md`](../resultats/README.md).
+Les scripts des étapes 2 à 30 sont reliés à leurs carnets et à leurs rapports dans le [README principal](../README.md#du-papier-au-code) et dans le README de chaque dossier de contexte (`1_comprendre_mlitw/`, `2_le_modele/`, `3_generateurs/`).
 
 ## Étape 19, tests sur le modèle final
 

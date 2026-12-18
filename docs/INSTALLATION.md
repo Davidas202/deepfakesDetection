@@ -67,4 +67,4 @@ Ajouter `--limit 200` pour un test rapide.
 | ML-ITW (anglais) | 43,30 % / 58,40 | non rapporté |
 
 Valider d'abord ASVspoof 2019 : un EER proche de 50 % sur ML-ITW ne prouve pas que le code fonctionne.
-Tous les résultats (deux fichiers de poids, durées 1 et 2 s) et leur analyse sont dans [`resultats/papier/00_depart_augmentation_spoofceleb.md`](../resultats/papier/00_depart_augmentation_spoofceleb.md).
+Tous les résultats (deux fichiers de poids, durées 1 et 2 s) et leur analyse sont dans [`1_comprendre_mlitw/a_depart_ice/00_depart_augmentation_spoofceleb.md`](../1_comprendre_mlitw/a_depart_ice/00_depart_augmentation_spoofceleb.md).

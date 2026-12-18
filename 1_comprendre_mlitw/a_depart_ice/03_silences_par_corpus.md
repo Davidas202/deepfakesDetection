@@ -7,7 +7,7 @@ Calculé par `analysis/silences_corpus.py` à partir de `mesures_par_extrait.par
   temps avant la première trame de parole ; silence de fin = temps après la dernière.
 - Échantillon : tous les vrais d'ASVspoof 2019 LA train, 500 faux par attaque, et 3 000 vrais et 3 000 faux
   pour chacun des trois autres corpus (ML-ITW : partie diagnostic seulement).
-- Ces chiffres diffèrent de ceux de resultats/explorations/paires_miroir_sans_silences.md, mesurés avec Silero VAD (autre méthode) :
+- Ces chiffres diffèrent de ceux de paires_miroir_sans_silences.md, mesurés avec Silero VAD (autre méthode) :
   ne pas mélanger les deux.
 
 ## Silence au début de l'extrait, par corpus et par classe
