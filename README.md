@@ -13,7 +13,7 @@ Le détecteur XLS-R + AASIST de Tak et al. (2022) fait 0,15 % d'EER sur ASVspoof
    | [`1_comprendre_mlitw/`](1_comprendre_mlitw/README.md) | 4.1 | Pourquoi ML-ITW est-il si difficile ? (départ, corpus, données de SpoofCeleb) |
    | [`2_le_modele/`](2_le_modele/README.md) | 4.2 | Que sait déjà le modèle, et quelle partie du réseau garder ? |
    | [`3_generateurs/`](3_generateurs/README.md) | 4.3, tableau 3 | Quels générateurs ajouter à l'entraînement ? |
-   | [`4_meta_classifieur/`](4_meta_classifieur/README.md) | méta-classifieur | Combiner plusieurs experts (à ajouter) |
+   | [`4_meta_classifieur/`](4_meta_classifieur/README.md) | 4.4 (méta-classifieur) | Combiner plusieurs experts (`E1`, pauses, Whisper), fenêtres glissantes et sondes |
    | [`annexes/`](annexes/README.md) | | Carnets écrits mais jamais lancés |
 
 2. Le tableau [Du papier au code](#du-papier-au-code) relie chaque résultat du papier à son rapport et à son code.
@@ -60,7 +60,7 @@ Tableau 3 du papier, EER en % sur ML-ITW (plus bas est mieux). ML-ITW complet co
 | 4.3 | **Tableau 3**, partie finale | [`étape 26`](3_generateurs/c_partie_finale/etape26_partie_finale.md) | `analysis/etape15_finale.py`, carnet `etape26_finale_colab` |
 | 4.3 | **Tableau 3**, F5-TTS et ElevenLabs | [`étape 29`](3_generateurs/b_commerciaux/etape29_f5_et_elevenlabs.md), [`étape 30`](3_generateurs/b_commerciaux/etape30_controles_elevenlabs.md) | `analysis/etape29_f5_eleven.py`, `analysis/etape30_controles.py`, carnets `etape29_f5_elevenlabs_colab`, `etape30_controles_colab` |
 | 4.1 | Vrais dupliqués en faux dans ML-ITW | **À AJOUTER** | **À AJOUTER** |
-| Résumé | Méta-classifieur, pauses et indices Whisper | **À AJOUTER** | **À AJOUTER** |
+| 4.4 | Méta-classifieur, pauses, Whisper, fenêtres glissantes et sondes C8 | [`4_meta_classifieur/README`](4_meta_classifieur/README.md) | `4_meta_classifieur/scripts/` |
 
 ## Organisation du dépôt
 
@@ -68,7 +68,7 @@ Tableau 3 du papier, EER en % sur ML-ITW (plus bas est mieux). ML-ITW complet co
 1_comprendre_mlitw/   section 4.1, carnets, rapports et figures
 2_le_modele/          section 4.2
 3_generateurs/        section 4.3 et tableau 3
-4_meta_classifieur/   méta-classifieur (à ajouter)
+4_meta_classifieur/   section 4.4, scripts de reproduction, résultats et figures
 annexes/              carnets jamais lancés
 analysis/             code des analyses et des évaluations (sondes, interventions, modèle coupé, rapports d'étape)
 scripts/              préparation des données, génération des clones, entraînement, évaluation
