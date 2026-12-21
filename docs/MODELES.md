@@ -4,17 +4,17 @@ Tous les modèles ci-dessous, sauf `coupe8_C2` (tête linéaire), ont la même a
 
 **Le meilleur modèle est `f5eleven`.** Les quatre premiers modèles correspondent aux lignes du modèle coupé à la couche 8 du tableau 3 du papier, dans le même ordre.
 
-Les poids seront publiés sur Hugging Face (lien à venir). D'ici là, ils sont dans un dossier Google Drive public (lecture avec le lien), https://drive.google.com/drive/folders/1sBqj85J5ZVbHTG2ElcLdAxx-znj-odvz
+Les poids des cinq modèles sont sur Hugging Face, https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors. Ce dépôt est privé pour l'instant, il faut être invité dans l'organisation. En attendant, tous sauf `coupe8_C2` sont aussi dans un dossier Google Drive public (lecture avec le lien), https://drive.google.com/drive/folders/1sBqj85J5ZVbHTG2ElcLdAxx-znj-odvz
 
 ## Résultats (EER en %, ML-ITW)
 
 | Modèle | Données de fine-tuning | Complet | Partie finale | Diagnostic | Poids |
 |---|---|---|---|---|---|
-| `coupe8_C2` | C2, tête linéaire au lieu de la tête comité (étape 9) | 28,3 | 31,1 | 26,1 | à venir |
-| `temoin` | C2 seul (recette de `c8_mlp_temoin`) | 24,6 | 27,9 | 21,9 | [temoin_s1235.pth](https://drive.google.com/file/d/1EBxei4MzGzl4SmIvnmCvY1gn6rVzZS_k/view) |
-| `f5` | C2 + clones F5-TTS ×10 (recette de `c8_mlp_f5c2x10`) | 21,9 | 23,1 | 20,6 | [f5_s1235.pth](https://drive.google.com/file/d/1pIhN1xacjuTwZ5Lg3R9cnKQmWtmoWJIR/view) |
-| **`f5eleven`** (meilleur) | C2 + clones F5-TTS ×10 + ElevenLabs et ses vraies voix en AAC | **18,9** | **21,4** | **16,7** | [f5eleven_s1235_MEILLEUR.pth](https://drive.google.com/file/d/1QxGWKcMUSIWqGi80VXr-JKMsw8q75PZG/view) |
-| `c8_mlp_temoin` | C2 seul, graine 1234 (étape 14) | 25,4 | 28,9 | 21,8 | [c8_mlp_temoin.pth](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) |
+| `coupe8_C2` | C2, tête linéaire au lieu de la tête comité (étape 9) | 28,3 | 31,1 | 26,1 | [`xlsr-l8-linear.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-linear.pth) |
+| `temoin` | C2 seul (recette de `c8_mlp_temoin`) | 24,6 | 27,9 | 21,9 | [temoin_s1235.pth](https://drive.google.com/file/d/1EBxei4MzGzl4SmIvnmCvY1gn6rVzZS_k/view), [`xlsr-l8-mlp.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp.pth) |
+| `f5` | C2 + clones F5-TTS ×10 (recette de `c8_mlp_f5c2x10`) | 21,9 | 23,1 | 20,6 | [f5_s1235.pth](https://drive.google.com/file/d/1pIhN1xacjuTwZ5Lg3R9cnKQmWtmoWJIR/view), [`xlsr-l8-mlp-f5.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-f5.pth) |
+| **`f5eleven`** (meilleur) | C2 + clones F5-TTS ×10 + ElevenLabs et ses vraies voix en AAC | **18,9** | **21,4** | **16,7** | [f5eleven_s1235_MEILLEUR.pth](https://drive.google.com/file/d/1QxGWKcMUSIWqGi80VXr-JKMsw8q75PZG/view), [`xlsr-l8-mlp-f5-elevenlabs.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-f5-elevenlabs.pth) |
+| `c8_mlp_temoin` | C2 seul, graine 1234 (étape 14) | 25,4 | 28,9 | 21,8 | [c8_mlp_temoin.pth](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view), [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth) |
 
 - ML-ITW complet = diagnostic + finale, 24 529 extraits et 180 locuteurs, le chiffre comparable à Li et al. Intervalles de confiance à 95 % (bootstrap sur les locuteurs) dans les rapports [étape 26](../3_generateurs/c_partie_finale/etape26_partie_finale.md), [étape 29](../3_generateurs/b_commerciaux/etape29_f5_et_elevenlabs.md) et [étape 30](../3_generateurs/b_commerciaux/etape30_controles_elevenlabs.md).
 - C2 = ASVspoof 2019 LA train et 2 % de SpoofCeleb train (liste C2 de l'étape 7). Même recette de fine-tuning que `c8_mlp_temoin` pour tous (RawBoost algo 3), seules les listes de données et la graine changent.

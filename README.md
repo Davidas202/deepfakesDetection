@@ -17,7 +17,7 @@ Le détecteur XLS-R + AASIST de Tak et al. (2022) fait 0,15 % d'EER sur ASVspoof
    | [`annexes/`](annexes/README.md) | | Carnets écrits mais jamais lancés |
 
 2. Le tableau [Du papier au code](#du-papier-au-code) relie chaque résultat du papier à son rapport et à son code.
-3. [`docs/MODELES.md`](docs/MODELES.md) donne les modèles fournis et leurs poids, et [`docs/MODELE_FINAL.md`](docs/MODELE_FINAL.md) explique comment les charger et noter ses propres fichiers audio.
+3. Les poids des modèles sont sur [Hugging Face](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors) (dépôt privé pour l'instant, sur invitation). [`docs/MODELES.md`](docs/MODELES.md) décrit chaque modèle et donne aussi un lien Google Drive public, et [`docs/MODELE_FINAL.md`](docs/MODELE_FINAL.md) explique comment les charger et noter ses propres fichiers audio.
 
 ## Résultats principaux
 
@@ -53,13 +53,12 @@ Tableau 3 du papier, EER en % sur ML-ITW (plus bas est mieux). ML-ITW complet co
 | 4.1 | Effet de la langue | [`étape 19`](2_le_modele/c_modele_final_sur_mlitw/etape19_langue.md) | `analysis/etape19_langue.py`, carnet `etape19_AB_colab` |
 | 4.2 | Sonde entraînée sur ML-ITW (environ 15 %) | [`étape 20`](2_le_modele/c_modele_final_sur_mlitw/etape20_sondes_mlitw.md) | `analysis/etape20_adaptation.py`, carnet `etape20_adaptation_colab` |
 | 4.2 | EER selon le nombre de locuteurs k (12 à 13 %) | [`étape 22`](2_le_modele/c_modele_final_sur_mlitw/etape22_sondes_mlitw_non_lineaires.md) | `analysis/etape22_fewshot_mlp.py`, carnet `etape22_fewshot_mlp_colab` |
-| 4.2 | **Figure 1**, EER par couche | [`16`](2_le_modele/a_sondes_par_couche/etape16_couches_8_10_12.md), [`16b`](2_le_modele/a_sondes_par_couche/etape16b_couches_2_4_6.md), [`16c`](2_le_modele/a_sondes_par_couche/etape16c_couches_16_20_24.md), [`16d`](2_le_modele/a_sondes_par_couche/etape16d_couches_14_18_22.md) | `analysis/etape16_couches.py`, carnets `etape16_couches_colab`, `etape17_profondeur_aasist_colab` |
+| 4.2 | **Figure 1**, EER par couche | [`16`](2_le_modele/a_sondes_par_couche/etape16_couches_8_10_12.md), [`16b`](2_le_modele/a_sondes_par_couche/etape16b_couches_2_4_6.md), [`16c`](2_le_modele/a_sondes_par_couche/etape16c_couches_16_20_24.md), [`16d`](2_le_modele/a_sondes_par_couche/etape16d_couches_14_18_22.md) (sans ML-ITW), [`29b`](2_le_modele/a_sondes_par_couche/etape29b_couches_dans_mlitw.md) (dans ML-ITW) | `analysis/etape16_couches.py`, `analysis/etape29_couches_domaine.py`, carnets `etape16_couches_colab`, `etape17_profondeur_aasist_colab`, `etape29b_couches_domaine_colab` |
 | 4.2 | Coupe à la couche 8 et retrait d'AASIST | [`étape 7`](1_comprendre_mlitw/c_donnees_spoofceleb/etape07_finetuning.md), [`étape 17`](2_le_modele/a_sondes_par_couche/etape17_profondeur_ou_aasist.md) | `analysis/truncated_model.py`, `analysis/etape17_profondeur.py` |
 | 4.2 | Tête MLP, `c8_mlp_temoin` (21,8 % sur la partie diagnostic) | [`étape 14`](2_le_modele/b_modele_coupe/etape14_modele_final_et_augmentation.md) | `analysis/truncated_model.py`, `analysis/augmentation_finetune.py`, carnet `etape14_augmentation_colab` |
 | 4.3 | Clones F5-TTS de SpoofCeleb | [`étape 10`](3_generateurs/a_f5/etape10_clones_f5_spoofceleb.md), [`étape 14c`](3_generateurs/a_f5/etape14c_clones_f5_forte_dose.md) | `scripts/build_spoofceleb_clones.py`, `analysis/linear_head.py` |
 | 4.3 | **Tableau 3**, partie finale | [`étape 26`](3_generateurs/c_partie_finale/etape26_partie_finale.md) | `analysis/etape15_finale.py`, carnet `etape26_finale_colab` |
 | 4.3 | **Tableau 3**, F5-TTS et ElevenLabs | [`étape 29`](3_generateurs/b_commerciaux/etape29_f5_et_elevenlabs.md), [`étape 30`](3_generateurs/b_commerciaux/etape30_controles_elevenlabs.md) | `analysis/etape29_f5_eleven.py`, `analysis/etape30_controles.py`, carnets `etape29_f5_elevenlabs_colab`, `etape30_controles_colab` |
-| 4.1 | Vrais dupliqués en faux dans ML-ITW | **À AJOUTER** | **À AJOUTER** |
 | 4.4 | Méta-classifieur, pauses, Whisper, fenêtres glissantes et sondes C8 | [`4_meta_classifieur/README`](4_meta_classifieur/README.md) | `4_meta_classifieur/scripts/` |
 
 ## Organisation du dépôt
@@ -102,7 +101,11 @@ Les poids, l'audio, les plongements et les scores par extrait ne sont pas dans l
 | graine, suffixe `_s2`, `_s1235` | même run avec un autre hasard d'entraînement (ordre des extraits, transformations de RawBoost) |
 | `sc_aug`, `aug_vad` | modèles de la série 00, avec SpoofCeleb et augmentation, ou sans silences |
 
-Deux numérotations coexistent. Le rapport `00` a ses propres étapes 1 à 3 et ses pistes B et D. Partout ailleurs, « étape N » suit la série des carnets (1 à 30).
+Deux numérotations coexistent. Le rapport `00` a ses propres étapes 1 à 3 et ses pistes B et D. Partout ailleurs, « étape N » suit la série des carnets (1 à 30). L'étape 29b (sondes par couche dans ML-ITW) s'appelle « étape 29 » dans son carnet, son rapport et son script, mais n'a pas de lien avec l'étape 29 sur F5-TTS et ElevenLabs.
+
+## Utilisation des LLM
+
+Tout le code de ce dépôt a été écrit avec l'aide de grands modèles de langage (LLM), dont Claude (Anthropic), que nous avons utilisés comme assistants de recherche. Les expériences, les résultats et les interprétations sont les nôtres.
 
 ## Installation
 

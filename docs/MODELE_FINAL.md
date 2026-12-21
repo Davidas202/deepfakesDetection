@@ -24,7 +24,7 @@ ML-ITW diagnostic compte 17 050 extraits et 110 locuteurs. L'intervalle de confi
 
 ## Fichiers à télécharger
 
-Un seul fichier de poids, `retenu.pth` (490 Mo), [sur le Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (copie publique de `etape14/runs/c8_mlp_temoin/retenu.pth`). Il contient tous les poids du modèle, du front-end à la tête. Le modèle de Tak n'est pas nécessaire.
+Un seul fichier de poids, `retenu.pth` (490 Mo), [sur le Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (copie publique de `etape14/runs/c8_mlp_temoin/retenu.pth`) ou sur Hugging Face sous le nom [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth) (dépôt privé pour l'instant). Il contient tous les poids du modèle, du front-end à la tête. Le modèle de Tak n'est pas nécessaire.
 
 Il faut aussi le dépôt de Tak, qui fournit l'architecture, et le XLS-R pré-entraîné, que son code lit pour construire le modèle.
 
