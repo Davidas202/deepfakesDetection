@@ -28,7 +28,7 @@ Tableau 3 du papier, EER en % sur ML-ITW (plus bas est mieux). ML-ITW complet co
 | **XLS-R complet + AASIST** | | | |
 | Départ (Tak et al.) | — | 43,6 | — |
 | SpoofCeleb 1 % (`C1`) | données | 38,2 | 39,2 |
-| SpoofCeleb 2 % + augmentation | données | 29,9 | — |
+| SpoofCeleb 2 % + augmentation | données | 29,9 | 27,7 |
 | **XLS-R coupé à la couche 8, SpoofCeleb 2 %** | | | |
 | Tête linéaire (`coupe8_C2`) | modèle | 28,3 | 31,1 |
 | Tête MLP † (`temoin`) | modèle | 25,2 | 28,1 |
