@@ -20,6 +20,7 @@ logs/
 runs/
 *.csv
 !splits/*.csv
+!4_meta_classifieur/resultats/*.csv
 
 # Environnement et Python
 .venv/
