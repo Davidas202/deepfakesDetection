@@ -2,7 +2,7 @@
 
 Scripts d'analyse, sans entraînement du réseau, pour comprendre pourquoi XLS-R + AASIST
 (`Best_LA_model_for_DF.pth`, Tak et coll., 2022) passe de 0,15 % d'EER sur ASVspoof 2019 LA
-à environ 43 % sur ML-ITW. Résultats chiffrés : [`RESULTATS_DIAGNOSTIC.md`](../RESULTATS_DIAGNOSTIC.md).
+à environ 43 % sur ML-ITW. Résultats chiffrés : [`1_comprendre_mlitw/a_depart_ice/01_diagnostic_mlitw.md`](../1_comprendre_mlitw/a_depart_ice/01_diagnostic_mlitw.md).
 
 Le chargement du modèle, le prétraitement (16 kHz, 64 600 échantillons, répétés si plus court)
 et le score (`out[:, 1]`, élevé = authentique) sont importés de `scripts/eval_eer.py`.
@@ -57,7 +57,7 @@ Tout ce qui suit va dans `outputs/analyse_diagnostic/`, ignoré par git.
 
 ### Sur ICE
 
-L'environnement de `INSTALL_PLATEFORME.md` (branche `david`) a déjà fairseq, torch et le checkpoint.
+L'environnement de [`docs/INSTALL_PLATEFORME.md`](../docs/INSTALL_PLATEFORME.md) a déjà fairseq, torch et le checkpoint.
 Il manque seulement :
 
 ```bash
@@ -153,3 +153,40 @@ anglais : `build_manifest.py` ne le lit pas, et il ne faut pas le copier tel que
 Dans `outputs/analyse_diagnostic/` : `resume.md` (chiffres, intervalles à 95 % par bootstrap sur les locuteurs,
 effectifs, cases de moins de 100 extraits par classe signalées), puis un dossier par analyse avec les tableaux
 en CSV et les figures en PNG (`A3_eer/`, `A4_acoustique/`, `C2_pca_tsne/`, `C3_sondes/`, `C4_groupes/`).
+
+## Autres étapes
+
+Les scripts des étapes 2 à 30 sont reliés à leurs carnets et à leurs rapports dans le [README principal](../README.md#du-papier-au-code) et dans le README de chaque dossier de contexte (`1_comprendre_mlitw/`, `2_le_modele/`, `3_generateurs/`).
+
+## Étape 19, tests sur le modèle final
+
+Modèle final : `c8_mlp_temoin` (étape 14), réseau de Tak coupé après la couche 8 de XLS-R, tête comité de MLP.
+Rien dans cette étape ne change le modèle final. Les blocs A et B ne lisent que la partie diagnostic d'ML-ITW ; la partie
+finale n'est lue qu'au bloc D, une seule fois. Les scripts tournent sur Colab (carnets `etape19_AB_colab.ipynb` et
+`etape19_D_colab.ipynb`), sorties dans `MyDrive/deepfakesDetection/etape19/{A,B,D}/`.
+
+Règles communes : même entrée que `scripts/eval_eer.py` ; IC 95 % par bootstrap sur les locuteurs (1000 tirages, graine
+7030), mêmes tirages pour tous les modèles d'un tableau, donc différences appariées (`finetune_eval.eer_draws`) ; bruit
+d'entraînement de référence 1,4 point (écart entre les deux graines de coupe8_C2).
+
+| Bloc | Script | Ce qu'il mesure | Règle fixée avant les résultats |
+|---|---|---|---|
+| A, interventions | `analysis/etape19_interventions.py` | Conditions de l'étape 5 (`interventions.py`, même code), mêmes extraits ASVspoof eval, In-the-Wild et ML-ITW ; SpoofCeleb eval (liste de l'étape 7) à la place de SpoofCeleb train, dont les extraits sont tous dans la liste C2. Δ EER, déplacement moyen des scores (brut et divisé par l'écart-type des scores ref), erreurs au seuil du modèle. Scores de l'étape 5 repris avec `--reuse-scores`. | Sur ML-ITW, une intervention fait réagir un modèle si \|Δ\| > 1,4 point et si l'IC de Δ ne touche pas 0. Δ(modèle) − Δ(départ) rapporté sans verdict. |
+| B, langue | `analysis/etape19_langue.py extract`, puis `probes` | Sondes linéaires (recette de `probes.py`) sur la couche 8 moyennée du réseau de Tak (cache de l'étape 16) et de c8_mlp_temoin : anglais → anglais et autres → autres (5 plis groupés par locuteur), anglais → autres et autres → anglais. Toutes les sondes d'un périmètre s'entraînent sur le même nombre de vrais et de faux (le plus petit ensemble d'entraînement), 5 tirages écrits dans `tirages.parquet`. Analyse secondaire sur les plateformes où les deux groupes ont au moins 3 locuteurs. | L'écart de transfert (EER croisé − EER même langue, même groupe testé) compte s'il dépasse l'écart entre les tirages et si son IC ne touche pas 0. Aucun choix de modèle n'en dépend. |
+| D, partie finale | `analysis/finetune_eval.py score` puis `analysis/etape15_finale.py` | EER sur la partie finale seule (7 479 extraits, 70 locuteurs) et sur ML-ITW complet (24 529 extraits, 180 locuteurs), en entier, anglais et autres langues, différences appariées contre le départ et contre C2. | Liste des modèles confirmée avant la lecture ; rapport écrit une seule fois. |
+
+Essais rapides en local (sorties dans un dossier `essai_limit<n>`) :
+
+```bash
+P=outputs/analyse_diagnostic/env/bin/python
+$P analysis/etape19_interventions.py --out <dossier> --limit 3 --n-boot 20 --clips <intervention.parquet> \
+    --pack outputs/analyse_corpus/paquet_audio --manifest outputs/analyse_corpus/manifest.parquet \
+    --ssl-repo <SSL_Anti-spoofing> --weights <Best_LA_model_for_DF.pth> \
+    --model Best_LA_model_for_DF=<Best_LA_model_for_DF.pth> --truncated-model <nom>=<retenu.pth>
+$P analysis/etape19_langue.py extract --out <dossier> --limit 3 --clips <extraits.parquet> \
+    --ssl-repo <SSL_Anti-spoofing> --weights <Best_LA_model_for_DF.pth> --truncated-model <nom>=<retenu.pth>
+$P analysis/etape19_langue.py probes --out <dossier> --limit 6 --n-boot 20 --clips <extraits.parquet> \
+    --platforms <mlitw_plateformes.csv> --representation tak=<plongements/diagnostic> --jobs 8
+```
+
+Rapports : `resume/190_interventions.md` (A), `resume/191_langue.md` (B), `resume/150_finale.md` (D). Les blocs A et B ont été exécutés, pas le bloc D.

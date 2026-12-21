@@ -27,6 +27,7 @@ def sha256_of_head(path: Path, byte_count: int = 1 << 24) -> str:
 def main() -> None:
     parser = common.add_common_arguments(argparse.ArgumentParser(description=__doc__))
     parser.add_argument("--weights", default=str(common.DEFAULT_WEIGHTS))
+    parser.add_argument("--title", default="Résumé du diagnostic, XLS-R + AASIST sur ML-ITW")
     arguments = parser.parse_args()
 
     output_root = common.output_root(arguments)
@@ -39,7 +40,7 @@ def main() -> None:
     weights_hash = sha256_of_head(weights_path) if weights_path.exists() else "absent"
     trial_warning = f" — **ESSAI --limit {arguments.limit}, chiffres non interprétables**" if arguments.limit else ""
 
-    header = f"""# Résumé du diagnostic, XLS-R + AASIST sur ML-ITW
+    header = f"""# {arguments.title}
 
 - Généré le {datetime.date.today().isoformat()}{trial_warning}.
 - Checkpoint `{weights_path.name}` (sha256 des 16 premiers Mo : {weights_hash}), appareil {device}, graine {arguments.seed}.
