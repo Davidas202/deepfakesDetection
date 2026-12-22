@@ -1,68 +1,68 @@
-# Installation sur la plateforme de calcul du cours (ICE, Université Laval)
+# Installation on the course computing platform (ICE, Université Laval)
 
-Ces commandes remplacent `setup.sh`, qui est prévu pour un ordinateur personnel (WSL2/Linux avec conda).
+These commands replace `setup.sh`, which is meant for a personal computer (WSL2/Linux with conda).
 
 
-## 0. Se connecter
+## 0. Connecting
 
-- **Jupyter** (sans VPN) : https://jupyter.ice.ulaval.ca, puis *File → New → Terminal*.
+- **Jupyter** (no VPN): https://jupyter.ice.ulaval.ca, then *File → New → Terminal*.
 
-## 1. Accès au dépôt privé (une seule fois)
-
-```bash
-ssh-keygen -t ed25519 -C "plateforme-ulaval"   # appuyer 3 fois sur Entrée, sans rien taper
-cat ~/.ssh/id_ed25519.pub                      # copier toute la ligne
-```
-
-Sur GitHub : photo de profil → *Settings* → *SSH and GPG keys* → *New SSH key* → coller → *Add SSH key*.
+## 1. Access to the private repository (once)
 
 ```bash
-ssh -T git@github.com    # répondre yes ; doit afficher « Hi <utilisateur>! »
+ssh-keygen -t ed25519 -C "plateforme-ulaval"   # press Enter 3 times, without typing anything
+cat ~/.ssh/id_ed25519.pub                      # copy the whole line
 ```
 
-## 2. Cloner le dépôt
+On GitHub: profile picture → *Settings* → *SSH and GPG keys* → *New SSH key* → paste → *Add SSH key*.
+
+```bash
+ssh -T git@github.com    # answer yes; should display "Hi <user>!"
+```
+
+## 2. Cloning the repository
 
 ```bash
 cd ~
 git clone --recursive git@github.com:Davidas202/deepfakesDetection.git
 cd deepfakesDetection
-git checkout <branche>            # ex. main ou david
-git submodule update --init       # indispensable : sinon external/SSL_Anti-spoofing est vide
-ls external/SSL_Anti-spoofing     # doit montrer model.py, main_SSL_LA.py, fairseq-a5402.../
+git checkout <branch>             # e.g. main or david
+git submodule update --init       # required, otherwise external/SSL_Anti-spoofing is empty
+ls external/SSL_Anti-spoofing     # should show model.py, main_SSL_LA.py, fairseq-a5402.../
 ```
 
-## 3. Environnement Python (une seule fois)
+## 3. Python environment (once)
 
 ```bash
 module --force purge
 module load StdEnv/2023 python/3.10.13 arrow/15.0.1
 python -m venv ~/env_deepfake
 source ~/env_deepfake/bin/activate
-mkdir -p ~/tmp && export TMPDIR=~/tmp          # /tmp ne fait que 4 Go sur les nœuds
+mkdir -p ~/tmp && export TMPDIR=~/tmp          # /tmp is only 4 GB on the nodes
 
-# PyTorch fourni par la plateforme (compilé pour la H100)
+# PyTorch provided by the platform (compiled for the H100)
 pip install --no-index torch==2.5.1 torchaudio==2.5.1
 
-# Bibliothèques du projet
+# Project libraries
 pip install "numpy==1.22.4" cython wheel setuptools
 pip install librosa soundfile scikit-learn tqdm gdown "numpy==1.22.4" "datasets==2.21.0"
 
-# fairseq de Tak et al. (version de 2021 incluse dans le sous-module)
+# fairseq from Tak et al. (2021 version included in the submodule)
 cd ~/deepfakesDetection/external/SSL_Anti-spoofing/fairseq-a54021305d6b3c4c5959ac9395135f63202db8f1
 pip install --no-build-isolation --editable ./
 cd ~/deepfakesDetection
 ```
 
-Vérification :
+Check:
 
 ```bash
 python -c "import torch, numpy, pyarrow, datasets, fairseq; print('torch', torch.__version__, '| numpy', numpy.__version__, '| pyarrow', pyarrow.__version__, '| datasets', datasets.__version__, '| fairseq OK')"
 python -c "import torch; x=torch.randn(512,512,device='cuda'); print(torch.cuda.get_device_name(0), (x@x).sum().item())"
 ```
 
-Attendu : `torch 2.5.1 | numpy 1.22.4 | pyarrow 15.0.1 | datasets 2.21.0 | fairseq OK`, puis le nom du GPU et un nombre, **sans** avertissement « not compatible ».
+Expected: `torch 2.5.1 | numpy 1.22.4 | pyarrow 15.0.1 | datasets 2.21.0 | fairseq OK`, then the GPU name and a number, **without** a "not compatible" warning.
 
-## 4. Script d'activation (une seule fois)
+## 4. Activation script (once)
 
 ```bash
 cat > ~/activer_deepfake.sh <<'EOF'
@@ -73,28 +73,28 @@ export TMPDIR=~/tmp
 EOF
 ```
 
-**À chaque nouvelle session** (terminal Jupyter, SSH ou script Slurm) :
+**In each new session** (Jupyter terminal, SSH or Slurm script):
 
 ```bash
 source ~/activer_deepfake.sh
 ```
 
-L'ordre compte : le module `arrow` doit être chargé **avant** d'activer l'environnement.
+The order matters: the `arrow` module must be loaded **before** activating the environment.
 
-## 5. Poids des modèles
+## 5. Model weights
 
 ```bash
 cd ~/deepfakesDetection
 wget -O external/SSL_Anti-spoofing/xlsr2_300m.pt https://dl.fbaipublicfiles.com/fairseq/wav2vec/xlsr2_300m.pt
 mkdir -p poids
 gdown --folder https://drive.google.com/drive/folders/1c4ywztEVlYVijfwbGLl9OEa1SNtFKppB -O poids
-ls -lh poids external/SSL_Anti-spoofing/xlsr2_300m.pt   # 3 fichiers d'environ 1,2 Go
+ls -lh poids external/SSL_Anti-spoofing/xlsr2_300m.pt   # 3 files of about 1.2 GB
 ```
 
-Si `gdown` échoue (limite de Google Drive), télécharger `LA_model.pth` et `Best_LA_model_for_DF.pth`
-avec le navigateur, puis les téléverser dans `deepfakesDetection/poids/` avec le bouton *Upload* de Jupyter.
+If `gdown` fails (Google Drive limit), download `LA_model.pth` and `Best_LA_model_for_DF.pth`
+with a browser, then upload them to `deepfakesDetection/poids/` with the Jupyter *Upload* button.
 
-Test de chargement :
+Loading test:
 
 ```bash
 cd ~/deepfakesDetection/external/SSL_Anti-spoofing
@@ -105,36 +105,36 @@ m = Model(None, 'cuda')
 s = torch.load('$HOME/deepfakesDetection/poids/Best_LA_model_for_DF.pth', map_location='cuda')
 s = {k.replace('module.', '', 1): v for k, v in s.items()}
 m.load_state_dict(s); m = m.to('cuda').eval()
-with torch.no_grad(): print('Sortie :', m(torch.randn(1, 64600, device='cuda')))
+with torch.no_grad(): print('Output:', m(torch.randn(1, 64600, device='cuda')))
 "
 cd ~/deepfakesDetection
 ```
 
-Attendu : `Sortie : tensor([[..., ...]], device='cuda:0')`.
+Expected: `Output: tensor([[..., ...]], device='cuda:0')`.
 
-## 6. Données
+## 6. Data
 
-En attendant un espace d'équipe partagé, dans `~/deepfakesDetection/data/` (quota personnel : 50 Go).
+Until a shared team space is available, in `~/deepfakesDetection/data/` (personal quota: 50 GB).
 
 ```bash
 mkdir -p ~/deepfakesDetection/data && cd ~/deepfakesDetection/data
 
-# In-the-Wild (8,2 Go)
+# In-the-Wild (8.2 GB)
 wget https://huggingface.co/datasets/mueller91/In-The-Wild/resolve/main/release_in_the_wild.zip
 unzip -q release_in_the_wild.zip && rm release_in_the_wild.zip
 
-# ASVspoof 2019 LA (7,1 Go) : le serveur d'Édimbourg est très lent.
-# Le plus simple : téléverser LA.zip avec Jupyter, puis :
+# ASVspoof 2019 LA (7.1 GB): the Edinburgh server is very slow.
+# The simplest way is to upload LA.zip with Jupyter, then:
 unzip -q LA.zip && rm LA.zip
 cd ~/deepfakesDetection
 ```
 
-ML-ITW est téléchargé automatiquement par `eval_eer.py` au premier lancement (3,3 Go, dans `~/.cache/huggingface`).
-**Faire ce premier lancement dans un terminal Jupyter** (par ex. avec `--limit 200`), au cas où les nœuds Slurm n'auraient pas accès à Internet.
+ML-ITW is downloaded automatically by `eval_eer.py` on the first run (3.3 GB, in `~/.cache/huggingface`).
+**Do this first run in a Jupyter terminal** (e.g. with `--limit 200`), in case the Slurm nodes have no Internet access.
 
-## 7. Lancer une évaluation avec Slurm
+## 7. Running an evaluation with Slurm
 
-Fichier `eval_asv19.sh` :
+File `eval_asv19.sh`:
 
 ```bash
 #!/bin/bash
@@ -156,16 +156,16 @@ python scripts/eval_eer.py --corpus asv19 --root data/LA \
 ```bash
 mkdir -p logs scores
 sbatch eval_asv19.sh
-sq                         # suivre ses tâches
-cat logs/eval_asv19_*.out  # résultat ; attendu : EER ≈ 0,15 %
+sq                         # follow your jobs
+cat logs/eval_asv19_*.out  # result; expected: EER ≈ 0.15%
 ```
 
-Annuler une tâche : `scancel <JobID>`.
+To cancel a job: `scancel <JobID>`.
 
-## Règles de la plateforme à respecter
+## Platform rules to follow
 
-- **Maximum 8 Go de mémoire GPU par tâche** : utiliser `--batch 8` (ou moins) pour l'évaluation.
-- **1 GPU par tâche**, en *shards* (1 à 4) ; commencer avec 2.
-- Les longs calculs passent par **Slurm** (48 h max), pas par Jupyter (sessions de 24 h max, fermées après 2 h d'inactivité).
-- **Aucune sauvegarde** : rapatrier les résultats et les modèles entraînés.
-- 50 Go par personne ; plus d'espace sur demande à `sse.aide@ulaval.ca`.
+- **At most 8 GB of GPU memory per job**: use `--batch 8` (or less) for evaluation.
+- **1 GPU per job**, in *shards* (1 to 4); start with 2.
+- Long computations go through **Slurm** (48 h max), not Jupyter (24 h max sessions, closed after 2 h of inactivity).
+- **No backups**: copy your results and trained models back.
+- 50 GB per person; more space on request at `sse.aide@ulaval.ca`.
