@@ -273,7 +273,7 @@ def main() -> None:
     parser.add_argument("--csv-dir", default="work_meta/csv")
     parser.add_argument("--cache-dir", default="work_meta/cache")
     parser.add_argument("--split-csv", default=str(repo_root / "splits" / "mlitw_speaker_split.csv"))
-    parser.add_argument("--out-dir", default=str(base_dir / "resultats"))
+    parser.add_argument("--out-dir", default=str(base_dir / "results"))
     parser.add_argument("--n-boot", type=int, default=N_BOOT)
     args = parser.parse_args()
 

@@ -1,32 +1,32 @@
-# Modèle final, `c8_mlp_temoin` (étape 14)
+# Final model, `c8_mlp_temoin` (step 14)
 
-> **Ce n'est plus le meilleur modèle.** Le meilleur est maintenant `f5eleven` (18,9 % sur ML-ITW complet contre 25,4 % pour celui-ci). La liste des modèles fournis, leurs résultats et leurs liens sont dans [MODELES.md](MODELES.md). Tout ce qui suit (chargement, script, plongements, seuil) vaut aussi pour eux, puisqu'ils ont la même architecture.
+> **This is no longer the best model.** The best one is now `f5eleven` (18.9% on the full ML-ITW against 25.4% for this one). The list of released models, their results and their links are in [MODELES.md](MODELES.md). Everything below (loading, script, embeddings, threshold) also applies to them, since they have the same architecture.
 
-C'était le modèle retenu à l'étape 14, et c'est sur lui que portent les analyses de [`2_le_modele/`](../2_le_modele/README.md). Il garde le front-end convolutif et les couches 1 à 8 de XLS-R du détecteur de Tak (`Best_LA_model_for_DF.pth`, point de départ de l'entraînement). AASIST et les couches 9 à 24 sont remplacés par une moyenne dans le temps de la sortie de la couche 8, suivie d'une tête comité, soit 25 petits MLP (une couche cachée de 256 unités) placés côte à côte, dont on moyenne les probabilités.
+This was the model selected in step 14, and it is the one studied in the analyses of [`2_model/`](../2_model/README.md). It keeps the convolutional front-end and layers 1 to 8 of XLS-R from the detector of Tak et al. (`Best_LA_model_for_DF.pth`, the starting point of the training). AASIST and layers 9 to 24 are replaced by a time average of the layer-8 output, followed by a committee head, that is, 25 small MLPs (one hidden layer of 256 units) placed side by side, whose probabilities are averaged.
 
-Il remplace `coupe8_C2` (étape 9, tête linéaire). Il gagne environ 4 points sur ML-ITW diagnostic et 2 points sur In-the-Wild.
+It replaces `coupe8_C2` (step 9, linear head). It gains about 4 points on ML-ITW diagnostic and 2 points on In-the-Wild.
 
-## Comment il a été obtenu
+## How it was obtained
 
-- Départ, `c8_mlp_comite`, c'est-à-dire le réseau de `coupe8_C2` avec la tête comité apprise sur sa couche 8 figée.
-- Fine-tuning de tout le modèle (122 M de paramètres) avec la recette de `coupe8_C2`, soit ASVspoof 2019 LA train et 2 % de SpoofCeleb train (liste C2 de l'étape 7), RawBoost algo 3, lr 1e-6, 6 376 mises à jour, graine 1234.
-- Point de sauvegarde choisi sur `selection.csv` (EER 0,36 %, 3e quart de l'entraînement), sans regarder les jeux de test.
+- Starting point, `c8_mlp_comite`, that is, the network of `coupe8_C2` with the committee head trained on its frozen layer 8.
+- Fine-tuning of the whole model (122 M parameters) with the recipe of `coupe8_C2`, that is, ASVspoof 2019 LA train and 2% of SpoofCeleb train (C2 list of step 7), RawBoost algorithm 3, lr 1e-6, 6,376 updates, seed 1234.
+- Checkpoint chosen on `selection.csv` (EER 0.36%, third quarter of the training), without looking at the test sets.
 
-## Résultats (EER en %)
+## Results (EER in %)
 
-| Modèle | ML-ITW diagnostic | Anglais | Autres langues | In-the-Wild | SpoofCeleb eval | ASVspoof eval |
+| Model | ML-ITW diagnostic | English | Other languages | In-the-Wild | SpoofCeleb eval | ASVspoof eval |
 | --- | --- | --- | --- | --- | --- | --- |
-| Modèle de départ (Tak) | 42,6 | 42,7 | 41,5 | 13,5 | 32,9 | 0,1 |
-| `coupe8_C2` (tête linéaire) | 26,1 | 28,0 | 25,4 | 6,9 | 1,0 | 1,0 |
-| **`c8_mlp_temoin`** | **21,8** | **20,7** | **22,4** | **5,1** | 1,1 | 0,4 |
+| Baseline model (Tak et al.) | 42.6 | 42.7 | 41.5 | 13.5 | 32.9 | 0.1 |
+| `coupe8_C2` (linear head) | 26.1 | 28.0 | 25.4 | 6.9 | 1.0 | 1.0 |
+| **`c8_mlp_temoin`** | **21.8** | **20.7** | **22.4** | **5.1** | 1.1 | 0.4 |
 
-ML-ITW diagnostic compte 17 050 extraits et 110 locuteurs. L'intervalle de confiance à 95 % de `c8_mlp_temoin` (bootstrap sur les locuteurs) va de 17,0 à 27,4 %. La partie finale d'ML-ITW a été lue une seule fois pour ce modèle, à l'étape 26 ([rapport](../3_generateurs/c_partie_finale/etape26_partie_finale.md)), avec 28,9 % sur la partie finale et 25,4 % sur ML-ITW complet.
+ML-ITW diagnostic has 17,050 clips and 110 speakers. The 95% confidence interval of `c8_mlp_temoin` (bootstrap over speakers) goes from 17.0 to 27.4%. The final part of ML-ITW was read only once for this model, in step 26 ([report](../3_generators/c_final_part/etape26_partie_finale.md)), with 28.9% on the final part and 25.4% on the full ML-ITW.
 
-## Fichiers à télécharger
+## Files to download
 
-Un seul fichier de poids, `retenu.pth` (490 Mo), [sur le Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (copie publique de `etape14/runs/c8_mlp_temoin/retenu.pth`) ou sur Hugging Face sous le nom [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth) (dépôt privé pour l'instant). Il contient tous les poids du modèle, du front-end à la tête. Le modèle de Tak n'est pas nécessaire.
+A single weight file, `retenu.pth` (490 MB), [on Google Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (public copy of `etape14/runs/c8_mlp_temoin/retenu.pth`) or on Hugging Face under the name [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth) (private repository for now). It contains all the weights of the model, from the front-end to the head. The model of Tak et al. is not needed.
 
-Il faut aussi le dépôt de Tak, qui fournit l'architecture, et le XLS-R pré-entraîné, que son code lit pour construire le modèle.
+You also need the repository of Tak et al., which provides the architecture, and the pretrained XLS-R, which their code reads to build the model.
 
 ```bash
 git clone https://github.com/TakHemlata/SSL_Anti-spoofing.git
@@ -36,21 +36,21 @@ wget -O SSL_Anti-spoofing/xlsr2_300m.pt https://dl.fbaipublicfiles.com/fairseq/w
 pip install librosa soundfile scikit-learn
 ```
 
-L'environnement de nos notebooks fonctionne tel quel (Python 3.10, `torch==2.5.1`, `numpy==1.23.5`, `pip<24.1`, `setuptools<70`). Les cellules d'installation des notebooks Colab des étapes 7 à 22 l'installent.
+The environment of our notebooks works as is (Python 3.10, `torch==2.5.1`, `numpy==1.23.5`, `pip<24.1`, `setuptools<70`). The installation cells of the Colab notebooks of steps 7 to 22 install it.
 
-## Noter des fichiers audio (script)
+## Scoring audio files (script)
 
 ```bash
-python analysis/score_audio.py --tak-repo SSL_Anti-spoofing --weights retenu.pth --out scores.csv mes_extraits/
+python analysis/score_audio.py --tak-repo SSL_Anti-spoofing --weights retenu.pth --out scores.csv my_clips/
 ```
 
-Les entrées peuvent être des fichiers, des dossiers (parcourus récursivement) ou des listes (`.txt`, un chemin par ligne, ou `.csv` avec une colonne `path`). Le CSV de sortie a une ligne par fichier, avec `path`, `duree_s`, `logit`, `probabilite_vrai` et `erreur`. Un fichier illisible est signalé dans `erreur`, et les autres sont quand même notés. `--device` choisit `cuda`, `mps` ou `cpu` (par défaut, le plus rapide disponible), et `--batch` règle la taille des lots.
+The inputs can be files, folders (searched recursively) or lists (`.txt`, one path per line, or `.csv` with a `path` column). The output CSV has one row per file, with `path`, `duree_s` (duration in seconds), `logit`, `probabilite_vrai` (probability of being real) and `erreur` (error). An unreadable file is reported in `erreur`, and the others are still scored. `--device` selects `cuda`, `mps` or `cpu` (by default, the fastest available), and `--batch` sets the batch size.
 
-Le logit est celui de la classe « vraie voix ». Plus il est haut, plus l'extrait est probablement vrai. Pour la tête comité, `probabilite_vrai` est la moyenne des probabilités des 25 MLP.
+The logit is that of the "real voice" class. The higher it is, the more likely the clip is real. For the committee head, `probabilite_vrai` is the mean of the probabilities of the 25 MLPs.
 
-## Charger le modèle en Python
+## Loading the model in Python
 
-Depuis la racine de ce dépôt.
+From the root of this repository.
 
 ```python
 import sys, torch
@@ -60,38 +60,38 @@ import eval_eer, librosa
 
 model = load_run("SSL_Anti-spoofing", "retenu.pth", device="cuda")
 
-waveform, _ = librosa.load("extrait.flac", sr=16000)
+waveform, _ = librosa.load("clip.flac", sr=16000)
 batch = torch.tensor(eval_eer.pad(waveform), dtype=torch.float32)[None].to("cuda")
 with torch.no_grad():
-    logit = model(batch)[:, 1]           # logit « vraie voix »
+    logit = model(batch)[:, 1]           # "real voice" logit
     probability = torch.sigmoid(logit)
 ```
 
-Le modèle attend la même entrée que celui de Tak, de l'audio à 16 kHz ramené à 64 600 échantillons (environ 4 s). `eval_eer.pad` garde le début de l'extrait et le répète s'il est plus court. Le reste d'un extrait plus long n'est pas regardé. C'est ainsi que tous nos chiffres ont été obtenus.
+The model expects the same input as that of Tak et al., 16 kHz audio brought to 64,600 samples (about 4 s). `eval_eer.pad` keeps the beginning of the clip and repeats it if it is shorter. The rest of a longer clip is not used. All our figures were obtained this way.
 
-## Représentation pour un méta-classifieur
+## Representation for a meta-classifier
 
-`model.embed` renvoie le vecteur de 1 024 nombres que reçoit la tête, soit la sortie de la couche 8 moyennée dans le temps. Le script l'écrit avec `--embeddings plongements.npz` (clés `path` et `l8`).
+`model.embed` returns the vector of 1,024 numbers received by the head, that is, the layer-8 output averaged over time. The script writes it with `--embeddings embeddings.npz` (keys `path` and `l8`).
 
 ```python
 with torch.no_grad():
     features = model.embed(batch)        # batch x 1024
-    logit = model.head(features)[:, 0]   # même logit que model(batch)[:, 1]
+    logit = model.head(features)[:, 0]   # same logit as model(batch)[:, 1]
 ```
 
-Nos analyses (étapes 20 et 22, partie diagnostic d'ML-ITW) montrent que cette représentation contient bien plus que ce que la tête de labo en tire. Une tête réapprise avec des étiquettes du domaine visé descend vers 11 à 16 % d'EER sur ML-ITW, contre 21,8 % pour la tête du modèle, et il suffit de 16 à 32 locuteurs étiquetés par classe pour passer sous 20 %. Un méta-classifieur entraîné sur des données proches du domaine visé a donc de la marge. Ces sondes ont été entraînées et testées dans ML-ITW diagnostic (locuteurs différents), ce sont des bornes et non des détecteurs.
+Our analyses (steps 20 and 22, diagnostic part of ML-ITW) show that this representation contains much more than what the lab-trained head extracts from it. A head retrained with labels from the target domain goes down to between 11 and 16% EER on ML-ITW, against 21.8% for the model's own head, and 16 to 32 labeled speakers per class are enough to go below 20%. A meta-classifier trained on data close to the target domain therefore has room for improvement. These probes were trained and tested within ML-ITW diagnostic (different speakers), so they are bounds and not detectors.
 
-## Choisir un seuil
+## Choosing a threshold
 
-Le script ne tranche pas, il renvoie un score. Le seuil appris en labo transfère mal. Au seuil de l'EER sur ASVspoof eval (logit 2,48), le modèle rejette 7,7 % des vraies voix d'ML-ITW diagnostic, mais il accepte 52,3 % des faux. Choisissez le seuil sur des données étiquetées proches de celles à traiter, jamais sur le jeu de test.
+The script does not make a decision, it returns a score. The threshold learned on lab data transfers poorly. At the EER threshold on ASVspoof eval (logit 2.48), the model rejects 7.7% of the real voices of ML-ITW diagnostic, but accepts 52.3% of the fakes. Choose the threshold on labeled data close to those you want to process, never on the test set.
 
-## Mises en garde
+## Warnings
 
-- **Ne pas entraîner ni régler sur ML-ITW ou In-the-Wild.** Ce sont nos jeux de test. La partie finale d'ML-ITW n'a servi à aucun choix jusqu'à l'étape 26. Les étapes 29 et 30 ont été faites après l'avoir lue (voir [MODELES.md](MODELES.md)).
-- **Un seul run.** Entre deux graines de `coupe8_C2`, l'écart était de 1,4 point sur ML-ITW. Un run proche (`c8_mlp_f5c2x10`, mêmes réglages avec des clones F5-TTS en plus) donne 21,4 %, ce qui va dans le même sens.
-- **Les 4 premières secondes seulement.** Le score d'un long enregistrement ne regarde que son début.
-- **Augmentations de David.** Les mettre à la place de RawBoost pendant ce fine-tuning a nui sur ML-ITW (28,5 % contre 21,8 %). Ce modèle utilise RawBoost.
+- **Do not train or tune on ML-ITW or In-the-Wild.** They are our test sets. The final part of ML-ITW was not used for any choice up to step 26. Steps 29 and 30 were done after it had been read (see [MODELES.md](MODELES.md)).
+- **A single run.** Between two seeds of `coupe8_C2`, the difference was 1.4 points on ML-ITW. A similar run (`c8_mlp_f5c2x10`, same settings with additional F5-TTS clones) gives 21.4%, which points in the same direction.
+- **Only the first 4 seconds.** The score of a long recording only looks at its beginning.
+- **David's augmentations.** Using them instead of RawBoost during this fine-tuning hurt performance on ML-ITW (28.5% against 21.8%). This model uses RawBoost.
 
-## Réentraîner
+## Retraining
 
-Le chargement et la notation ne demandent que `analysis/truncated_model.py`, `analysis/score_audio.py` et `scripts/eval_eer.py`. Le réentraînement passe par `analysis/truncated_model.py train`, qui reprend `scripts/train_mirror.py` (options `--extra-list`, `--selection-list`), avec en plus `--start-weights` (réseau de `coupe8_C2`), `--committee-heads-file` et `--committee-names` (la tête comité de départ). La commande exacte est dans le carnet [`etape14_augmentation_colab.ipynb`](../2_le_modele/b_modele_coupe/etape14_augmentation_colab.ipynb).
+Loading and scoring only require `analysis/truncated_model.py`, `analysis/score_audio.py` and `scripts/eval_eer.py`. Retraining goes through `analysis/truncated_model.py train`, which reuses `scripts/train_mirror.py` (options `--extra-list`, `--selection-list`), with the additional options `--start-weights` (network of `coupe8_C2`), `--committee-heads-file` and `--committee-names` (the initial committee head). The exact command is in the notebook [`etape14_augmentation_colab.ipynb`](../2_model/b_truncated_model/etape14_augmentation_colab.ipynb).

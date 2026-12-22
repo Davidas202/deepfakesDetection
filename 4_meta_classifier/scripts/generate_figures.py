@@ -1,6 +1,6 @@
 """Génère les 4 figures PNG (300 DPI) de la section méta-classifieur.
 
-Sorties dans `4_meta_classifieur/figures/` :
+Sorties dans `4_meta_classifier/figures/` :
   1. fig_meta_synthese_article.png     : figure à 2 panneaux pour l'article
   2. fig_duree_et_sliding_f5eleven.png : effet de la durée et fenêtres glissantes (> 6 s)
   3. fig_fewshot_sondes_vs_meta.png    : courbe few-shot (sonde couche 8 vs méta léger)
@@ -313,7 +313,7 @@ def fig_fuite_locuteur(res_dir: Path, out_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     base_dir = Path(__file__).resolve().parents[1]
-    parser.add_argument("--res-dir", default=str(base_dir / "resultats"))
+    parser.add_argument("--res-dir", default=str(base_dir / "results"))
     parser.add_argument("--out-dir", default=str(base_dir / "figures"))
     args = parser.parse_args()
 
