@@ -6,6 +6,26 @@ The XLS-R + AASIST detector of Tak et al. (2022) reaches 0.15% EER on ASVspoof 2
 
 This README and the guides in `docs/` are in English. The section READMEs are too, but the reports and notebooks are in French.
 
+## Key findings
+
+- **The audio conditions we tested explain only a small part of the gap.** Silence, codecs and loudness are not enough to account for the failure on ML-ITW.
+- **The choice of generators seems to matter more than the amount of data.** 0.25% of SpoofCeleb already gives 89% of the gain obtained with 2%, and F5-TTS and ElevenLabs do better together than either one alone.
+- **A model with about a third of the parameters remains comparable to the full one.** XLS-R truncated at layer 8 with an MLP head, trained with SpoofCeleb, F5-TTS and ElevenLabs, lowers the EER on ML-ITW from 43.6% to 19.0%.
+- **Pause, breathing and transcription cues bring diminishing gains as the detector improves.** In the meta-classifier, they lower the EER from 50.4% to 35.0% on the LA model of Tak et al., but only from 18.9% to 18.8% on our best model.
+- **Sliding windows and an in-domain probe help our best model the most.** Sliding windows lower the EER on clips longer than 6 s from 21.8% to 19.1%, and a linear probe trained on ML-ITW lowers it on the final part from 21.5% to 14.8%.
+
+## Reproducing the results
+
+1. Install the environment and download the data with [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
+2. Reproduce the baseline (43.6% EER on ML-ITW):
+
+   ```bash
+   python scripts/eval_eer.py --corpus mlitw --repo external/SSL_Anti-spoofing --weights poids/Best_LA_model_for_DF.pth --out scores/mlitw.csv
+   ```
+
+3. Download our best model, `f5eleven`, from [`docs/MODELES.md`](docs/MODELES.md), then score your own files as explained in [`docs/MODELE_FINAL.md`](docs/MODELE_FINAL.md).
+4. For any other result, use the table [From the paper to the code](#from-the-paper-to-the-code).
+
 ## Where to start
 
 1. Experiments are grouped by question, in the order of the paper. Each folder has a README that gives, for each experiment, the question, the short answer, the report and the notebook.
@@ -30,7 +50,7 @@ Table 3 of the paper, EER in % on ML-ITW (lower is better). The full ML-ITW has 
 | **Full XLS-R + AASIST** | | | |
 | Baseline (Tak et al.) | — | 43.6 | — |
 | SpoofCeleb 1% (`C1`) | data | 38.2 | 39.2 |
-| SpoofCeleb 2% + augmentation | data | 29.9 | 27.7 |
+| SpoofCeleb 2% + augmentation, silence trimmed | data | 29.9 | 27.7 |
 | **XLS-R truncated at layer 8, SpoofCeleb 2%** | | | |
 | Linear head (`coupe8_C2`) | model | 28.3 | 31.1 |
 | MLP head † (`temoin`) | model | 25.2 | 28.1 |
