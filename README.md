@@ -39,7 +39,7 @@ This README and the guides in `docs/` are in English. The section READMEs are to
    | [`appendix/`](appendix/README.md) | | Notebooks that were written but never run |
 
 2. The table [From the paper to the code](#from-the-paper-to-the-code) links each result in the paper to its report and code.
-3. The model weights are on [Hugging Face](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors) (private repository for now, by invitation). [`docs/MODELES.md`](docs/MODELES.md) describes each model and also gives a public Google Drive link, and [`docs/MODELE_FINAL.md`](docs/MODELE_FINAL.md) explains how to load them and score your own audio files.
+3. The model weights are on [Hugging Face](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors). [`docs/MODELES.md`](docs/MODELES.md) describes each model, and [`docs/MODELE_FINAL.md`](docs/MODELE_FINAL.md) explains how to load them and score your own audio files.
 
 ## Main results
 
