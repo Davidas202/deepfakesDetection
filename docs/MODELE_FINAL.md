@@ -24,7 +24,7 @@ ML-ITW diagnostic has 17,050 clips and 110 speakers. The 95% confidence interval
 
 ## Files to download
 
-A single weight file, `retenu.pth` (490 MB), [on Google Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (public copy of `etape14/runs/c8_mlp_temoin/retenu.pth`) or on Hugging Face under the name [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth) (private repository for now). It contains all the weights of the model, from the front-end to the head. The model of Tak et al. is not needed.
+A single weight file, `retenu.pth` (490 MB), [on Google Drive](https://drive.google.com/file/d/1ARAzIxVhuIr_1lDfdePA5Zt-N7Dul-34/view) (public copy of `etape14/runs/c8_mlp_temoin/retenu.pth`) or on Hugging Face under the name [`xlsr-l8-mlp-seed1234.pth`](https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors/blob/main/xlsr-l8-mlp-seed1234.pth). It contains all the weights of the model, from the front-end to the head. The model of Tak et al. is not needed.
 
 You also need the repository of Tak et al., which provides the architecture, and the pretrained XLS-R, which their code reads to build the model.
 

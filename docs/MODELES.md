@@ -4,7 +4,7 @@ All the models below, except `coupe8_C2` (linear head), have the same architectu
 
 **The best model is `f5eleven`.** The first four models correspond to the rows of the model truncated at layer 8 in Table 3 of the paper, in the same order.
 
-The weights of the five models are on Hugging Face, https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors. This repository is private for now, and an invitation to the organization is required. In the meantime, all of them except `coupe8_C2` are also in a public Google Drive folder (read access with the link), https://drive.google.com/drive/folders/1sBqj85J5ZVbHTG2ElcLdAxx-znj-odvz
+The weights of the five models are on Hugging Face, https://huggingface.co/lab-to-wild-deepfakes/xlsr-l8-detectors. This repository is public. All of them except `coupe8_C2` are also in a public Google Drive folder (read access with the link), https://drive.google.com/drive/folders/1sBqj85J5ZVbHTG2ElcLdAxx-znj-odvz
 
 ## Results (EER in %, ML-ITW)
 
