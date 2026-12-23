@@ -15,6 +15,7 @@ The work of October and early November, done on ICE with Slurm jobs, before the 
 | [02](a_baseline_ice/02_paires_miroir_asvspoof.md) | Do F5-TTS clones of ASVspoof (mirror pairs) help? | Small gain on the full ML-ITW (43.6 to 41.9), none in English | `scripts/build_mirror_pairs.py`, `scripts/train_mirror.py`, `slurm/train_mirror.sh` |
 | [Pairs without silences](a_baseline_ice/paires_miroir_sans_silences.md) | And once the silences are removed? | 42.1 on the full ML-ITW, as with silences | `scripts/remove_silences.py`, [notebook](a_baseline_ice/paires_miroir_sans_silences_colab.ipynb) |
 | [03](a_baseline_ice/03_silences_par_corpus.md) | How much silence is there in each corpus? | 0.92 s at the start of the real clips of ASVspoof, almost nothing elsewhere | `analysis/silences_corpus.py` |
+| [04](a_baseline_ice/04_erreurs_par_langue.md) | How do the errors of `sc_aug` vary by language? | EER from 21.6% (Chinese) to 42.7% (Portuguese), and recalibrating by language barely helps | `analysis/erreurs_par_langue.py` |
 
 ## b. The corpora ([`b_corpora/`](b_corpora/))
 

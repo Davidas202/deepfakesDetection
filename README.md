@@ -72,6 +72,7 @@ Table 3 of the paper, EER in % on ML-ITW (lower is better). The full ML-ITW has 
 | 4.1 | F5-TTS mirror pairs on ASVspoof | [`02`](1_understanding_mlitw/a_baseline_ice/02_paires_miroir_asvspoof.md) | `scripts/build_mirror_pairs.py`, `scripts/train_mirror.py`, `slurm/train_mirror.sh` |
 | 4.1 | **Table 2**, dose, composition and speakers | [`step 7`](1_understanding_mlitw/c_spoofceleb_data/etape07_finetuning.md), [`composition`](1_understanding_mlitw/c_spoofceleb_data/etape07_composition_des_runs.md) | `scripts/build_spoofceleb_protocol.py`, `scripts/train_mirror.py`, `analysis/finetune_eval.py`, notebooks `etape07_colab`, `etape07_suite_colab` |
 | 4.1 | Final part, 46.9% against 39.2% | [`step 7, final part`](1_understanding_mlitw/c_spoofceleb_data/etape07_partie_finale.md) | `analysis/finetune_eval.py` |
+| 4.1 | Errors by language, 123 fakes of one speaker, threshold transfer | [`04`](1_understanding_mlitw/a_baseline_ice/04_erreurs_par_langue.md) | `analysis/erreurs_par_langue.py`, `slurm/eval_scores.sh` |
 | 4.1 | Effect of language | [`step 19`](2_model/c_final_model_on_mlitw/etape19_langue.md) | `analysis/etape19_langue.py`, notebook `etape19_AB_colab` |
 | 4.2 | Probe trained on ML-ITW (about 15%) | [`step 20`](2_model/c_final_model_on_mlitw/etape20_sondes_mlitw.md) | `analysis/etape20_adaptation.py`, notebook `etape20_adaptation_colab` |
 | 4.2 | EER by number of speakers k (12 to 13%) | [`step 22`](2_model/c_final_model_on_mlitw/etape22_sondes_mlitw_non_lineaires.md) | `analysis/etape22_fewshot_mlp.py`, notebook `etape22_fewshot_mlp_colab` |
